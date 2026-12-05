@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>LingoShelf · 外文电子书双语精读学习软件</title>
+
+  <!-- 全平台 PWA（Android / iOS / iPadOS / Desktop 独立 App 支持） -->
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" type="image/png" href="/static/icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="/static/icons/icon-192.png" />
+  <meta name="theme-color" content="#2563eb" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="LingoShelf" />
+
+  <link rel="stylesheet" href="/static/css/tokens.css" />
+  <link rel="stylesheet" href="/static/css/main.css" />
+  <link rel="stylesheet" href="/static/css/reader.css" />
+</head>
+<body data-theme="day">
+  <!-- 顶部主导航 -->
+  <header class="top-nav" id="top-nav">
+    <div class="nav-inner">
+      <a href="#/" class="brand" data-route="library">
+        <span class="brand-logo" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/>
+            <path d="M8 7h8M8 11h6"/>
+          </svg>
+        </span>
+        <span class="brand-text">LingoShelf</span>
+        <span class="brand-tag">全端精读</span>
+      </a>
+
+      <nav class="nav-links" id="nav-links">
+        <a href="#/" class="nav-link active" data-nav="library">书库首页</a>
+        <a href="#/vocab" class="nav-link" data-nav="vocab">生词本</a>
+        <a href="#/sentences" class="nav-link" data-nav="sentences">重点例句</a>
+        <a href="#/review" class="nav-link" data-nav="review">闪卡复习 <span class="due-badge hidden" id="nav-due-badge">0</span></a>
+        <a href="#/settings" class="nav-link" data-nav="settings">设置</a>
+      </nav>
+
+      <div class="nav-actions" id="nav-actions">
+        <button class="btn btn-sm btn-ghost desktop-only" id="btn-mobile-connect" title="手机/平板扫码直连并安装为 App">📱 手机连接</button>
+        <button class="btn btn-sm btn-secondary hidden" id="btn-pwa-install" title="安装到桌面作为独立应用">⬇ 安装应用</button>
+        <select id="global-lang-select" class="lang-select" title="目标翻译语言"></select>
+        <div id="user-area"></div>
+      </div>
+    </div>
+  </header>
+
+  <!-- 主视图容器 -->
+  <main class="app-main" id="app-main"></main>
+
+  <!-- 手机端原生风格底部固定 Tab 栏（<= 768px 自动显示） -->
+  <nav class="mobile-tabbar" id="mobile-tabbar" aria-label="移动端主导航">
+    <a href="#/" class="mobile-tab active" data-nav="library">
+      <span class="mobile-tab-ico">📚</span>
+      <span>书库</span>
+    </a>
+    <a href="#/vocab" class="mobile-tab" data-nav="vocab">
+      <span class="mobile-tab-ico">🔖</span>
+      <span>生词</span>
+    </a>
+    <a href="#/sentences" class="mobile-tab" data-nav="sentences">
+      <span class="mobile-tab-ico">💬</span>
+      <span>例句</span>
+    </a>
+    <a href="#/review" class="mobile-tab" data-nav="review">
+      <span class="mobile-tab-ico">🧠</span>
+      <span>复习</span>
+    </a>
+    <a href="#/settings" class="mobile-tab" data-nav="settings">
+      <span class="mobile-tab-ico">⚙️</span>
+      <span>设置</span>
+    </a>
+  </nav>
+
+  <!-- 通用弹窗容器 -->
+  <div class="modal-backdrop hidden" id="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal-dialog" id="modal-dialog">
+      <div class="modal-header">
+        <h3 id="modal-title">标题</h3>
+        <button class="icon-btn" id="modal-close-btn" aria-label="关闭">✕</button>
+      </div>
+      <div class="modal-body" id="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- 全局轻提示 Toast 容器 -->
+  <div class="toast-container" id="toast-container"></div>
+
+  <script type="module" src="/static/js/app.js"></script>
+</body>
+</html>

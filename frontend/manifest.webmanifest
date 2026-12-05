@@ -1,0 +1,25 @@
+{
+  "name": "LingoShelf · 外文双语精读学习软件",
+  "short_name": "LingoShelf",
+  "description": "跨电脑、手机与平板的外文电子书双语精读、0ms 离线查词、PDF 框选翻译与 SM-2 闪卡复习软件",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#f8fafc",
+  "theme_color": "#2563eb",
+  "icons": [
+    {
+      "src": "/static/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/static/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

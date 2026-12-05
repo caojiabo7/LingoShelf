@@ -1,0 +1,133 @@
+/**
+ * 通用工具：HTML 转义、分词与生词高亮、语音朗读、模态框控制。
+ */
+
+export function escapeHtml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+export function normalizeWord(raw) {
+  return String(raw || "").replace(/^[^A-Za-z0-9\u00c0-\u024f]+|[^A-Za-z0-9\u00c0-\u024f]+$/g, "");
+}
+
+export function simpleLemma(word) {
+  const w = normalizeWord(word).toLowerCase();
+  if (w.length <= 3) return w;
+  if (w.endsWith("ies") && w.length > 4) return w.slice(0, -3) + "y";
+  if (/(shes|ches|xes|zes|sses)$/.test(w)) return w.slice(0, -2);
+  if (w.endsWith("s") && !/(ss|us|is)$/.test(w)) return w.slice(0, -1);
+  return w;
+}
+
+export function getWordMasteryLevel(rawWord, savedLevels) {
+  if (!savedLevels) return null;
+  const clean = normalizeWord(rawWord).toLowerCase();
+  if (!clean) return null;
+  if (savedLevels instanceof Map) {
+    return savedLevels.get(clean) || savedLevels.get(simpleLemma(clean)) || null;
+  }
+  if (savedLevels instanceof Set) {
+    return (savedLevels.has(clean) || savedLevels.has(simpleLemma(clean))) ? "new" : null;
+  }
+  return savedLevels[clean] || savedLevels[simpleLemma(clean)] || null;
+}
+
+export function isSavedWord(rawWord, savedLevels) {
+  return Boolean(getWordMasteryLevel(rawWord, savedLevels));
+}
+
+/**
+ * 将句子切分为可点击单词 HTML，并按 SM-2 掌握度分级应用高亮样式：
+ * - new (repetitions <= 1): 琥珀色淡底强提醒
+ * - learning (repetitions == 2): 极淡蓝色细下划线
+ * - mastered (repetitions >= 3): 隐去视觉高亮，仅保留数据标记
+ */
+export function renderInteractiveSentenceHtml(sentenceText, savedLevels) {
+  const tokenRegex = /([A-Za-z\u00c0-\u024f]+(?:['’-][A-Za-z\u00c0-\u024f]+)*)/g;
+  let lastIndex = 0;
+  let html = "";
+  let match;
+
+  while ((match = tokenRegex.exec(sentenceText)) !== null) {
+    if (match.index > lastIndex) {
+      html += escapeHtml(sentenceText.slice(lastIndex, match.index));
+    }
+    const word = match[0];
+    const level = getWordMasteryLevel(word, savedLevels);
+    const levelCls = level ? ` is-saved-vocab vocab-${level}` : "";
+    const titleAttr = level === "mastered" ? ' title="✓ 已掌握词汇"' : "";
+    html += `<span class="r-word${levelCls}" data-word="${escapeHtml(word)}"${titleAttr}>${escapeHtml(word)}</span>`;
+    lastIndex = match.index + word.length;
+  }
+
+  if (lastIndex < sentenceText.length) {
+    html += escapeHtml(sentenceText.slice(lastIndex));
+  }
+  return html;
+}
+
+/**
+ * 朗读单词或句子：优先真人音频 URL，自动降级至浏览器 Web Speech API。
+ */
+export function speakText(text, lang = "en-US", audioUrl = "") {
+  if (audioUrl) {
+    try {
+      const audio = new Audio(audioUrl);
+      audio.play().catch(() => _speakByTts(text, lang));
+      return;
+    } catch {
+      // 降级到 TTS
+    }
+  }
+  _speakByTts(text, lang);
+}
+
+function _speakByTts(text, lang) {
+  if (!("speechSynthesis" in window)) return;
+  window.speechSynthesis.cancel();
+  const utter = new SpeechSynthesisUtterance(text);
+  const langMap = {
+    en: "en-US",
+    "zh-CN": "zh-CN",
+    "zh-TW": "zh-TW",
+    ja: "ja-JP",
+    ko: "ko-KR",
+    fr: "fr-FR",
+    de: "de-DE",
+    es: "es-ES",
+    ru: "ru-RU",
+  };
+  utter.lang = langMap[lang] || lang || "en-US";
+  utter.rate = 0.96;
+  window.speechSynthesis.speak(utter);
+}
+
+export function formatShortDate(isoStr) {
+  if (!isoStr) return "";
+  return String(isoStr).slice(0, 10);
+}
+
+/**
+ * 通用模态框开关工具。
+ */
+export function openModal(title, bodyHtml, onMount) {
+  const backdrop = document.getElementById("modal-backdrop");
+  const titleEl = document.getElementById("modal-title");
+  const bodyEl = document.getElementById("modal-body");
+  titleEl.textContent = title;
+  bodyEl.innerHTML = bodyHtml;
+  backdrop.classList.remove("hidden");
+  if (typeof onMount === "function") {
+    onMount(bodyEl);
+  }
+}
+
+export function closeModal() {
+  const backdrop = document.getElementById("modal-backdrop");
+  if (backdrop) backdrop.classList.add("hidden");
+}

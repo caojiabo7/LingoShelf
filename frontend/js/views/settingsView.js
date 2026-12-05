@@ -1,0 +1,457 @@
+/**
+ * 个人偏好、OpenAI 兼容大模型配置、修改密码与管理员书库管理视图。
+ */
+
+import { api, showToast } from "../api.js";
+import { escapeHtml } from "../utils.js";
+
+const LLM_PRESETS = [
+  { label: "DeepSeek", baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat" },
+  { label: "OpenAI", baseUrl: "https://api.openai.com/v1", model: "gpt-4o-mini" },
+  { label: "Gemini (兼容)", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-2.5-flash" },
+  { label: "本地 Ollama", baseUrl: "http://127.0.0.1:11434/v1", model: "qwen2.5:7b" },
+];
+
+export async function renderSettingsView(container, app) {
+  if (!app.user) {
+    container.innerHTML = `
+      <div class="page-container">
+        <div class="empty-state">
+          <h2 style="margin:0 0 8px;">登录以配置个性化翻译引擎与语言偏好</h2>
+          <p style="margin:0 0 18px;">游客模式下可直接使用默认免费翻译与词典；登录后可绑定自己的 DeepSeek / OpenAI / Ollama 等大模型获取语境精准解析。</p>
+          <button class="btn btn-primary" id="set-login-btn">立即登录 / 注册</button>
+        </div>
+      </div>
+    `;
+    container.querySelector("#set-login-btn").addEventListener("click", () => app.openAuthModal("login"));
+    return;
+  }
+
+  const user = app.user;
+  const languages = app.meta?.languages || [];
+  const llm = user.llm_config || {};
+
+  container.innerHTML = `
+    <div class="page-container">
+      <div class="page-header">
+        <div>
+          <h1>学习与引擎设置</h1>
+          <span style="font-size:13px;color:var(--text-muted);">
+            当前账号：${escapeHtml(user.username)}（${user.role === "admin" ? "管理员" : "普通读者"}） · <span id="known-words-stat">已认识词统计加载中...</span>
+          </span>
+        </div>
+        <button class="btn btn-sm btn-secondary" id="btn-settings-mobile-connect">📱 手机 / 平板扫码连接</button>
+      </div>
+
+      <div class="settings-grid">
+        <section class="card">
+          <h3 style="margin:0 0 6px;">混合翻译引擎配置（OpenAI 兼容大模型）</h3>
+          <p style="margin:0 0 14px;font-size:13px;color:var(--text-muted);">
+            留空时默认使用免费词典与免费翻译开箱即用；配置任意兼容 OpenAI 接口的模型后，自动升级为<strong>上下文语境释义 + 语法拆解 + 地道长难句译文</strong>。API Key 将加密保存在本地数据库。
+          </p>
+
+          <div class="preset-row">
+            ${LLM_PRESETS.map(
+              (p, i) => `<button type="button" class="pill" data-preset="${i}">快捷填入：${escapeHtml(p.label)}</button>`
+            ).join("")}
+          </div>
+
+          <form id="pref-form">
+            <div class="form-group">
+              <label>默认翻译目标语言</label>
+              <select name="preferred_target_lang" class="select">
+                ${languages
+                  .map(
+                    (l) =>
+                      `<option value="${escapeHtml(l.code)}" ${l.code === user.preferred_target_lang ? "selected" : ""}>${escapeHtml(l.name)}</option>`
+                  )
+                  .join("")}
+              </select>
+            </div>
+            <div class="form-group">
+              <label>API Base URL（留空则使用免费引擎）</label>
+              <input type="url" name="llm_base_url" id="llm-base-url" class="input" value="${escapeHtml(llm.base_url || "")}" placeholder="例如 https://api.deepseek.com/v1" />
+            </div>
+            <div class="form-group">
+              <label>Model 模型名称</label>
+              <input type="text" name="llm_model" id="llm-model" class="input" value="${escapeHtml(llm.model || "")}" placeholder="例如 deepseek-chat / gpt-4o-mini / qwen2.5:7b" />
+            </div>
+            <div class="form-group">
+              <label>API Key ${llm.has_api_key ? `（已保存：${escapeHtml(llm.api_key_masked)}，留空保持不变）` : "（本地 Ollama 可留空）"}</label>
+              <input type="password" name="llm_api_key" id="llm-api-key" class="input" placeholder="${llm.has_api_key ? "留空保留当前 Key，输入新 Key 可覆盖" : "sk-..."}" autocomplete="off" />
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
+              <button type="submit" class="btn btn-primary">保存设置</button>
+              <button type="button" class="btn btn-secondary" id="btn-test-llm">测试大模型连通性</button>
+              ${llm.has_api_key ? '<button type="button" class="btn btn-ghost" id="btn-clear-key">清除已存 Key</button>' : ""}
+            </div>
+            <div id="llm-test-result" style="margin-top:10px;font-size:13px;"></div>
+          </form>
+        </section>
+
+        <section class="card">
+          <h3 style="margin:0 0 12px;">账号安全与外观</h3>
+          <form id="pwd-form">
+            <div class="form-group">
+              <label>当前密码</label>
+              <input type="password" name="old_password" class="input" required />
+            </div>
+            <div class="form-group">
+              <label>新密码（至少 6 位）</label>
+              <input type="password" name="new_password" class="input" minlength="6" required />
+            </div>
+            <button type="submit" class="btn btn-secondary">修改密码</button>
+          </form>
+
+          <hr style="border:none;border-top:1px solid var(--border-color);margin:20px 0;" />
+
+          <div class="form-group">
+            <label>全局界面与阅读主题</label>
+            <div style="display:flex;gap:8px;">
+              <button type="button" class="btn btn-sm btn-secondary" data-theme-pick="day">日间白</button>
+              <button type="button" class="btn btn-sm btn-secondary" data-theme-pick="sepia">护眼纸张</button>
+              <button type="button" class="btn btn-sm btn-secondary" data-theme-pick="night">暗夜模式</button>
+            </div>
+          </div>
+
+          <hr style="border:none;border-top:1px solid var(--border-color);margin:20px 0;" />
+
+          <div>
+            <h4 style="margin:0 0 6px;">本地离线英汉词典（0ms 秒查 + 考纲标注）</h4>
+            <p id="dict-status-text" style="margin:0 0 10px;font-size:13px;color:var(--text-muted);">正在检测本地词典状态...</p>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              <button type="button" class="btn btn-sm btn-secondary" id="btn-download-ecdict">一键同步 ECDICT 核心词库</button>
+              <label class="btn btn-sm btn-ghost" style="cursor:pointer;">
+                导入本地 CSV 词库
+                <input type="file" id="dict-csv-input" accept=".csv" class="hidden" />
+              </label>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <section class="card" style="margin-top:20px;">
+        <h3 style="margin:0 0 6px;">🔬 个人专业术语库（Glossary）</h3>
+        <p style="margin:0 0 14px;font-size:13px;color:var(--text-muted);">
+          定制学科专有名词译法（如 <code>transformer → Transformer 架构</code>、<code>falsifiability → 可证伪性</code>）。阅读点词与大模型句译时将自动匹配并优先遵循这里的专业译法。
+        </p>
+        <form id="glossary-add-form" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
+          <input type="text" name="term" class="input" style="flex:1;min-width:150px;" placeholder="英文术语，如 transformer" required />
+          <input type="text" name="translation" class="input" style="flex:1;min-width:150px;" placeholder="专属中文译法，如 Transformer 架构" required />
+          <input type="text" name="domain" class="input" style="width:120px;" placeholder="学科如 AI/生物" value="专业" />
+          <button type="submit" class="btn btn-primary">+ 添加术语</button>
+        </form>
+        <div id="glossary-list-wrap" style="font-size:13.5px;color:var(--text-muted);">正在加载术语库...</div>
+      </section>
+
+      ${
+        user.role === "admin"
+          ? `
+        <section class="card" style="margin-top:20px;">
+          <h3 style="margin:0 0 12px;">管理员 · 公共书库管理</h3>
+          <div id="admin-books-wrap">加载书库列表中...</div>
+        </section>
+      `
+          : ""
+      }
+    </div>
+  `;
+
+  // 快捷预设填入
+  container.querySelectorAll("[data-preset]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const p = LLM_PRESETS[Number(btn.getAttribute("data-preset"))];
+      container.querySelector("#llm-base-url").value = p.baseUrl;
+      container.querySelector("#llm-model").value = p.model;
+      showToast(`已填入 ${p.label} 默认接口地址与模型`, "info");
+    });
+  });
+
+  // 保存偏好
+  container.querySelector("#pref-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.currentTarget);
+    try {
+      const res = await api.updatePreferences({
+        preferred_target_lang: fd.get("preferred_target_lang"),
+        llm_base_url: fd.get("llm_base_url"),
+        llm_model: fd.get("llm_model"),
+        llm_api_key: fd.get("llm_api_key"),
+      });
+      app.user = res.user;
+      app.setTargetLang(res.user.preferred_target_lang, false);
+      showToast("翻译引擎与语言偏好已保存", "success");
+      renderSettingsView(container, app);
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  });
+
+  container.querySelector("#btn-clear-key")?.addEventListener("click", async () => {
+    try {
+      const res = await api.updatePreferences({ clear_api_key: true });
+      app.user = res.user;
+      showToast("已清除保存的 API Key", "success");
+      renderSettingsView(container, app);
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  });
+
+  container.querySelector("#btn-test-llm").addEventListener("click", async () => {
+    const outEl = container.querySelector("#llm-test-result");
+    outEl.style.color = "var(--text-muted)";
+    outEl.textContent = "正在发送测试翻译请求...";
+    try {
+      const res = await api.testLLM({
+        base_url: container.querySelector("#llm-base-url").value.trim(),
+        model: container.querySelector("#llm-model").value.trim(),
+        api_key: container.querySelector("#llm-api-key").value.trim(),
+      });
+      outEl.style.color = res.ok ? "var(--success)" : "var(--danger)";
+      outEl.textContent = res.message;
+    } catch (err) {
+      outEl.style.color = "var(--danger)";
+      outEl.textContent = err.message;
+    }
+  });
+
+  container.querySelector("#pwd-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const fd = new FormData(form);
+    try {
+      await api.changePassword({
+        old_password: fd.get("old_password"),
+        new_password: fd.get("new_password"),
+      });
+      form.reset();
+      showToast("密码修改成功", "success");
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  });
+
+  container.querySelectorAll("[data-theme-pick]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      app.setTheme(btn.getAttribute("data-theme-pick"));
+      showToast("已切换主题", "info");
+    });
+  });
+
+  // 本地离线词典状态与导入控制
+  const dictTextEl = container.querySelector("#dict-status-text");
+  async function refreshDictStatus() {
+    try {
+      const st = await api.getDictStatus();
+      dictTextEl.textContent = `当前本地词库共 ${st.total_words.toLocaleString()} 个词条（含 ${st.exam_tagged_words.toLocaleString()} 个考纲标注词）。`;
+    } catch {
+      dictTextEl.textContent = "无法读取词典状态";
+    }
+  }
+  refreshDictStatus();
+
+  container.querySelector("#btn-download-ecdict")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = "同步下载导入中...";
+    try {
+      const res = await api.downloadEcdict();
+      showToast(`已导入 ${res.imported.toLocaleString()} 个高频核心词条！`, "success");
+      refreshDictStatus();
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "一键同步 ECDICT 核心词库";
+    }
+  });
+
+  container.querySelector("#dict-csv-input")?.addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const fd = new FormData();
+    fd.append("file", file, file.name);
+    showToast("正在导入 CSV 词库，请稍候...", "info");
+    try {
+      const res = await api.uploadEcdictCsv(fd);
+      showToast(`导入成功：共写入 ${res.imported.toLocaleString()} 词！`, "success");
+      refreshDictStatus();
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  });
+
+  container.querySelector("#btn-settings-mobile-connect")?.addEventListener("click", () => {
+    app.openMobileConnectModal();
+  });
+
+  // 加载累计已知词汇量
+  api.getKnownWords().then((res) => {
+    const el = container.querySelector("#known-words-stat");
+    if (el) el.textContent = `累计已认识 ${res.count || 0} 词`;
+  }).catch(() => {});
+
+  // 专业术语库加载与管理
+  const glossaryWrap = container.querySelector("#glossary-list-wrap");
+  async function loadGlossaryList() {
+    try {
+      const res = await api.listGlossary();
+      const items = res.items || [];
+      if (items.length === 0) {
+        glossaryWrap.innerHTML = `<div style="padding:10px 0;">暂无自定义专业术语，上方添加一条即可在翻译与查词中生效。</div>`;
+        return;
+      }
+      glossaryWrap.innerHTML = `
+        <div style="overflow-x:auto;">
+          <table class="admin-table">
+            <thead>
+              <tr><th>术语</th><th>固定译法</th><th>学科</th><th>操作</th></tr>
+            </thead>
+            <tbody>
+              ${items
+                .map(
+                  (g) => `
+                <tr>
+                  <td><strong>${escapeHtml(g.term)}</strong></td>
+                  <td>${escapeHtml(g.translation)}</td>
+                  <td><span class="badge">${escapeHtml(g.domain)}</span></td>
+                  <td><button class="btn btn-sm btn-danger" data-del-glossary="${g.id}">删除</button></td>
+                </tr>
+              `
+                )
+                .join("")}
+            </tbody>
+          </table>
+        </div>
+      `;
+      glossaryWrap.querySelectorAll("[data-del-glossary]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          try {
+            await api.deleteGlossary(btn.getAttribute("data-del-glossary"));
+            showToast("已删除术语", "success");
+            loadGlossaryList();
+          } catch (err) {
+            showToast(err.message, "error");
+          }
+        });
+      });
+    } catch (err) {
+      glossaryWrap.textContent = `加载术语库失败：${err.message}`;
+    }
+  }
+  loadGlossaryList();
+
+  container.querySelector("#glossary-add-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const fd = new FormData(form);
+    try {
+      await api.saveGlossary({
+        term: String(fd.get("term") || "").trim(),
+        translation: String(fd.get("translation") || "").trim(),
+        domain: String(fd.get("domain") || "专业").trim(),
+      });
+      form.reset();
+      showToast("专业术语已保存，查词与句译自动生效！", "success");
+      loadGlossaryList();
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  });
+
+  if (user.role === "admin") {
+    await loadAdminBooksTable(container.querySelector("#admin-books-wrap"), app);
+  }
+}
+
+async function loadAdminBooksTable(wrapEl, app) {
+  const categories = app.meta?.categories || [];
+  try {
+    const data = await api.listBooks({ scope: "all" });
+    const items = data.items || [];
+    if (items.length === 0) {
+      wrapEl.innerHTML = `<p style="color:var(--text-muted);">暂无书籍。</p>`;
+      return;
+    }
+    wrapEl.innerHTML = `
+      <div style="overflow-x:auto;">
+        <table class="admin-table">
+          <thead>
+            <tr>
+              <th>书名</th>
+              <th>格式</th>
+              <th>分类</th>
+              <th>可见性</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${items
+              .map(
+                (b) => `
+              <tr>
+                <td><strong>${escapeHtml(b.title)}</strong><br/><small style="color:var(--text-muted);">${escapeHtml(b.author)}</small></td>
+                <td><span class="badge badge-format">${escapeHtml(b.format)}</span></td>
+                <td>
+                  <select class="select" style="height:30px;padding:0 6px;font-size:12.5px;" data-cat-book="${b.id}">
+                    ${categories.map((c) => `<option value="${escapeHtml(c)}" ${c === b.category ? "selected" : ""}>${escapeHtml(c)}</option>`).join("")}
+                  </select>
+                </td>
+                <td>
+                  <select class="select" style="height:30px;padding:0 6px;font-size:12.5px;" data-vis-book="${b.id}">
+                    <option value="public" ${b.visibility === "public" ? "selected" : ""}>公共书库</option>
+                    <option value="private" ${b.visibility === "private" ? "selected" : ""}>私有</option>
+                  </select>
+                </td>
+                <td>
+                  <button class="btn btn-sm btn-danger" data-admin-del="${b.id}" data-title="${escapeHtml(b.title)}">删除</button>
+                </td>
+              </tr>
+            `
+              )
+              .join("")}
+          </tbody>
+        </table>
+      </div>
+    `;
+
+    wrapEl.querySelectorAll("[data-cat-book]").forEach((sel) => {
+      sel.addEventListener("change", async () => {
+        try {
+          await api.updateBook(sel.getAttribute("data-cat-book"), { category: sel.value });
+          showToast("分类已更新", "success");
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      });
+    });
+
+    wrapEl.querySelectorAll("[data-vis-book]").forEach((sel) => {
+      sel.addEventListener("change", async () => {
+        try {
+          await api.updateBook(sel.getAttribute("data-vis-book"), { visibility: sel.value });
+          showToast("可见范围已更新", "success");
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      });
+    });
+
+    wrapEl.querySelectorAll("[data-admin-del]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const title = btn.getAttribute("data-title");
+        if (!confirm(`确定删除《${title}》吗？`)) return;
+        try {
+          await api.deleteBook(btn.getAttribute("data-admin-del"));
+          showToast("书籍已删除", "success");
+          loadAdminBooksTable(wrapEl, app);
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      });
+    });
+  } catch (err) {
+    wrapEl.textContent = `加载失败：${err.message}`;
+  }
+}
