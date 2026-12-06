@@ -1,4 +1,4 @@
-"""LingoShelf 独立桌面软件启动器（Windows 无地址栏独立应用窗口 + 局域网手机/平板同步）。"""
+"""LingoShelf 独立桌面软件启动器（无黑框静默后台 + 单实例防重复 + 独立应用窗口 + 局域网同步）。"""
 
 from __future__ import annotations
 
@@ -13,14 +13,42 @@ import urllib.request
 import webbrowser
 from pathlib import Path
 
-import uvicorn
+from backend import config
 
-from backend.main import app
-from backend.routers.glossary import _detect_lan_ip
+
+def _setup_noconsole_logging() -> None:
+    """在 PyInstaller --noconsole 模式下，将 stdout/stderr 安全重定向到日志文件，避免 NoneType 写入报错。"""
+    if sys.stdout is None or sys.stderr is None:
+        config.ensure_data_dirs()
+        log_file = config.DATA_DIR / "app.log"
+        fp = open(log_file, "a", encoding="utf-8", buffering=1)
+        if sys.stdout is None:
+            sys.stdout = fp  # type: ignore[assignment]
+        if sys.stderr is None:
+            sys.stderr = fp  # type: ignore[assignment]
+
+
+_setup_noconsole_logging()
+
+import uvicorn  # noqa: E402
+from backend.main import app  # noqa: E402
+from backend.routers.glossary import _detect_lan_ip  # noqa: E402
+
+
+def is_lingoshelf_running(port: int) -> bool:
+    """检测指定端口是否已有 LingoShelf 实例在运行。"""
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/meta", timeout=0.8) as resp:
+            if resp.status == 200:
+                body = resp.read().decode("utf-8", errors="ignore")
+                return "LingoShelf" in body
+    except Exception:
+        return False
+    return False
 
 
 def find_available_port(preferred: int = 8000) -> int:
-    """优先使用默认端口，若已被占用则顺延查找空闲端口。"""
+    """优先使用默认端口，若被其他程序占用则顺延查找空闲端口。"""
     for port in range(preferred, preferred + 30):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
             try:
@@ -29,10 +57,6 @@ def find_available_port(preferred: int = 8000) -> int:
             except OSError:
                 continue
     return preferred
-
-
-def detect_lan_ip() -> str:
-    return _detect_lan_ip()
 
 
 def wait_server_ready(url: str, timeout: float = 15.0) -> bool:
@@ -57,6 +81,7 @@ def launch_app_window(url: str) -> None:
         r"C:\Program Files\Google\Chrome\Application\chrome.exe",
         r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
     ]
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     for exe in candidates:
         if exe and Path(exe).exists():
             try:
@@ -64,6 +89,7 @@ def launch_app_window(url: str) -> None:
                     [exe, f"--app={url}", "--window-size=1280,860"],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
+                    creationflags=creationflags,
                 )
                 return
             except Exception:
@@ -72,25 +98,27 @@ def launch_app_window(url: str) -> None:
 
 
 def main() -> None:
-    # 支持通过 --headless 参数做自动化启动冒烟测试
     headless = "--headless" in sys.argv
     preferred_port = int(os.getenv("LINGOSHELF_PORT", "8000"))
+
+    # 单实例检测：如果已有 LingoShelf 后台在运行，直接秒开窗口并退出当前重复进程
+    if not headless and is_lingoshelf_running(preferred_port):
+        launch_app_window(f"http://127.0.0.1:{preferred_port}")
+        return
+
     port = find_available_port(preferred_port)
     local_url = f"http://127.0.0.1:{port}"
-    lan_ip = detect_lan_ip()
+    lan_ip = _detect_lan_ip()
 
-    print("=" * 64)
-    print("  LingoShelf 全端外文精读学习软件 已启动")
-    print(f"  电脑本地访问: {local_url}")
-    print(f"  手机/平板同 Wi-Fi 访问: http://{lan_ip}:{port}")
-    print("  (保持本窗口运行即可持续使用；按 Ctrl+C 退出服务)")
-    print("=" * 64)
+    print(f"[LingoShelf] 启动服务: local={local_url}, lan=http://{lan_ip}:{port}")
 
+    # log_config=None 避免 --noconsole 模式下 uvicorn 默认 formatter 访问 isatty() 报错
     config_uv = uvicorn.Config(
         app,
         host="0.0.0.0",
         port=port,
         log_level="warning",
+        log_config=None,
     )
     server = uvicorn.Server(config_uv)
 

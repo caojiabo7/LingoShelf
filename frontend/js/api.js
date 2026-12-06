@@ -29,7 +29,12 @@ export async function apiRequest(url, options = {}) {
     opts.body = JSON.stringify(opts.body);
   }
 
-  const resp = await fetch(url, opts);
+  let resp;
+  try {
+    resp = await fetch(url, opts);
+  } catch {
+    throw new Error("无法连接到 LingoShelf 本地服务，请重新双击桌面 LingoShelf 图标启动软件");
+  }
   const contentType = resp.headers.get("content-type") || "";
   let data = null;
   if (contentType.includes("application/json")) {

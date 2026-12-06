@@ -38,6 +38,7 @@ def main() -> None:
         "--noconfirm",
         "--clean",
         "--onedir",
+        "--noconsole",
         "--name",
         "LingoShelf",
         "--add-data",
