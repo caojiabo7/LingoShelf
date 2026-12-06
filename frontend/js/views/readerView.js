@@ -27,6 +27,8 @@ export async function renderReaderView(container, app, bookId, queryParams) {
     chapters: [],
     chapterIndex: Math.max(0, Number(queryParams.get("ch") || 0)),
     jumpSentence: queryParams.has("sent") ? Number(queryParams.get("sent")) : null,
+    initialScrollRatio: 0,
+    scrollSaveTimer: null,
     currentChapter: null,
     bilingualMode: false,
     bilingualLayout: localStorage.getItem("lingoshelf_bilingual_layout") || "stack", // 'stack' 上下 | 'split' 左右分栏
@@ -55,6 +57,13 @@ export async function renderReaderView(container, app, bookId, queryParams) {
     const [detail, vocabIdx] = await Promise.all([api.getBook(bookId), api.getVocabIndex()]);
     state.book = detail.book;
     state.chapters = detail.chapters || [];
+    if (
+      detail.book.progress &&
+      Number(detail.book.progress.chapter_index) === state.chapterIndex &&
+      state.jumpSentence === null
+    ) {
+      state.initialScrollRatio = Number(detail.book.progress.scroll_ratio || 0);
+    }
     const levelsObj = vocabIdx.levels || {};
     Object.entries(levelsObj).forEach(([k, v]) => state.savedWordLevels.set(k.toLowerCase(), v));
     if (state.savedWordLevels.size === 0) {
@@ -140,11 +149,14 @@ export async function renderReaderView(container, app, bookId, queryParams) {
                 <span>📝 打开精读笔记侧栏</span>
               </button>
               <hr style="border:none;border-top:1px solid var(--border-color);margin:2px 0;" />
+              <button type="button" class="dropdown-menu-btn" id="btn-export-ch-epub">
+                <span>📥 导出本章双语 EPUB</span>
+              </button>
               <button type="button" class="dropdown-menu-btn" id="btn-export-bi-epub">
-                <span>📥 导出双语对照 EPUB</span>
+                <span>📚 导出全书双语 EPUB</span>
               </button>
               <button type="button" class="dropdown-menu-btn" id="btn-export-bi-html">
-                <span>📄 导出离线双语 HTML</span>
+                <span>📄 导出本章双语 HTML</span>
               </button>
             </div>
           </div>
@@ -864,6 +876,15 @@ export async function renderReaderView(container, app, bookId, queryParams) {
           targetEl.classList.add("jump-flash");
         }
         state.jumpSentence = null;
+      } else if (state.initialScrollRatio > 0.02) {
+        const ratio = Math.min(0.98, state.initialScrollRatio);
+        state.initialScrollRatio = 0;
+        setTimeout(() => {
+          const docH = document.documentElement.scrollHeight - window.innerHeight;
+          if (docH > 100) {
+            window.scrollTo({ top: Math.round(docH * ratio), behavior: "smooth" });
+          }
+        }, 60);
       } else {
         window.scrollTo({ top: 0, behavior: "smooth" });
       }
@@ -1088,10 +1109,17 @@ export async function renderReaderView(container, app, bookId, queryParams) {
   };
 
   const onScrollProgress = () => {
-    if (!progressFill) return;
     const docH = document.documentElement.scrollHeight - window.innerHeight;
-    const pct = docH > 0 ? Math.min(100, Math.max(0, (window.scrollY / docH) * 100)) : 100;
-    progressFill.style.width = `${pct.toFixed(1)}%`;
+    const ratio = docH > 0 ? Math.min(1, Math.max(0, window.scrollY / docH)) : 0;
+    if (progressFill) {
+      progressFill.style.width = `${(ratio * 100).toFixed(1)}%`;
+    }
+    if (app.user) {
+      clearTimeout(state.scrollSaveTimer);
+      state.scrollSaveTimer = setTimeout(() => {
+        api.saveProgress(state.book.id, state.chapterIndex, Number(ratio.toFixed(3))).catch(() => {});
+      }, 800);
+    }
   };
 
   document.addEventListener("mouseup", onMouseUp);
@@ -1100,6 +1128,7 @@ export async function renderReaderView(container, app, bookId, queryParams) {
 
   app.setCleanup(() => {
     stopTts();
+    clearTimeout(state.scrollSaveTimer);
     if (typeof state.pdfCleanup === "function") {
       state.pdfCleanup();
       state.pdfCleanup = null;
@@ -1289,14 +1318,21 @@ export async function renderReaderView(container, app, bookId, queryParams) {
     showToast(state.bilingualLayout === "split" ? "双语已切换为宽屏左右平行分栏" : "双语已切换为上下逐段对照", "info");
   });
 
-  function triggerBilingualExport(fmt) {
+  function triggerBilingualExport(fmt, singleChapter = true) {
     moreDrop?.classList.add("hidden");
-    const url = `/api/books/${state.book.id}/export-bilingual?fmt=${fmt}&target_lang=${encodeURIComponent(app.targetLang)}`;
-    showToast(`正在生成离线双语 ${fmt.toUpperCase()} 文件，请稍候下载...`, "info");
+    const chQuery = singleChapter ? `&chapter_index=${state.chapterIndex}` : "";
+    const url = `/api/books/${state.book.id}/export-bilingual?fmt=${fmt}&target_lang=${encodeURIComponent(app.targetLang)}${chQuery}`;
+    showToast(
+      singleChapter
+        ? `正在生成当前章双语 ${fmt.toUpperCase()}，请稍候下载...`
+        : `正在生成全书双语 ${fmt.toUpperCase()}（自动翻译前 80 段，更多段落建议先预缓存）...`,
+      "info"
+    );
     window.location.href = url;
   }
-  container.querySelector("#btn-export-bi-epub")?.addEventListener("click", () => triggerBilingualExport("epub"));
-  container.querySelector("#btn-export-bi-html")?.addEventListener("click", () => triggerBilingualExport("html"));
+  container.querySelector("#btn-export-ch-epub")?.addEventListener("click", () => triggerBilingualExport("epub", true));
+  container.querySelector("#btn-export-bi-epub")?.addEventListener("click", () => triggerBilingualExport("epub", false));
+  container.querySelector("#btn-export-bi-html")?.addEventListener("click", () => triggerBilingualExport("html", true));
 
   container.querySelector("#toc-list").addEventListener("click", (e) => {
     const btn = e.target.closest("[data-toc-idx]");

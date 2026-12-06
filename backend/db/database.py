@@ -37,7 +37,11 @@ def get_db() -> Iterator[sqlite3.Connection]:
 
 
 def init_db() -> None:
-    """执行建表脚本初始化数据库结构。"""
+    """执行建表脚本初始化数据库结构，并对已有旧库自动执行增量列迁移。"""
     schema_sql = SCHEMA_PATH.read_text(encoding="utf-8")
     with get_db() as conn:
         conn.executescript(schema_sql)
+        # 兼容旧版数据库平滑升级：补齐 users.token_version 列
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
+        if "token_version" not in cols:
+            conn.execute("ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1")

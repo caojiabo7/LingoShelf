@@ -62,16 +62,16 @@ def _get_fernet() -> Fernet:
     return Fernet(base64.urlsafe_b64encode(digest))
 
 
-def create_session_token(user_id: int) -> str:
-    """签发带时间戳的会话 Token。"""
-    return _get_serializer().dumps({"uid": user_id})
+def create_session_token(user_id: int, token_version: int = 1) -> str:
+    """签发带时间戳与版本号的会话 Token（改密后旧版 Token 自动失效）。"""
+    return _get_serializer().dumps({"uid": user_id, "tv": int(token_version)})
 
 
-def decode_session_token(token: str) -> Optional[int]:
-    """解析会话 Token，过期或无效时返回 None。"""
+def decode_session_token(token: str) -> Optional[tuple[int, int]]:
+    """解析会话 Token，返回 (user_id, token_version)，过期或无效返回 None。"""
     try:
         data = _get_serializer().loads(token, max_age=config.SESSION_MAX_AGE)
-        return int(data["uid"])
+        return int(data["uid"]), int(data.get("tv", 1))
     except (BadSignature, SignatureExpired, KeyError, ValueError, TypeError):
         return None
 
@@ -142,14 +142,20 @@ def get_user_by_id(user_id: int) -> Optional[dict[str, Any]]:
 
 
 def get_current_user_optional(request: Request) -> Optional[dict[str, Any]]:
-    """可选登录依赖：游客返回 None，已登录返回用户字典。"""
+    """可选登录依赖：校验签名 Cookie 与 token_version，游客或已改密旧会话返回 None。"""
     token = request.cookies.get(config.SESSION_COOKIE_NAME)
     if not token:
         return None
-    user_id = decode_session_token(token)
-    if not user_id:
+    decoded = decode_session_token(token)
+    if not decoded:
         return None
-    return get_user_by_id(user_id)
+    user_id, tv = decoded
+    user = get_user_by_id(user_id)
+    if not user:
+        return None
+    if int(user.get("token_version") or 1) != tv:
+        return None
+    return user
 
 
 def require_user(user: Optional[dict[str, Any]] = Depends(get_current_user_optional)) -> dict[str, Any]:

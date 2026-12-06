@@ -13,6 +13,10 @@ import urllib.request
 import webbrowser
 from pathlib import Path
 
+# 桌面软件模式：开启本机优雅退出接口与本地 Ollama 兼容
+os.environ.setdefault("LINGOSHELF_DESKTOP_MODE", "1")
+os.environ.setdefault("LINGOSHELF_ALLOW_PRIVATE_LLM", "true")
+
 from backend import config
 
 
@@ -109,13 +113,15 @@ def main() -> None:
     port = find_available_port(preferred_port)
     local_url = f"http://127.0.0.1:{port}"
     lan_ip = _detect_lan_ip()
+    allow_lan = os.getenv("LINGOSHELF_LAN_SHARE", "1").strip().lower() not in ("0", "false", "no", "off")
+    bind_host = "0.0.0.0" if allow_lan else "127.0.0.1"
 
-    print(f"[LingoShelf] 启动服务: local={local_url}, lan=http://{lan_ip}:{port}")
+    print(f"[LingoShelf] 启动服务: local={local_url}, bind={bind_host}, lan=http://{lan_ip}:{port}")
 
     # log_config=None 避免 --noconsole 模式下 uvicorn 默认 formatter 访问 isatty() 报错
     config_uv = uvicorn.Config(
         app,
-        host="0.0.0.0",
+        host=bind_host,
         port=port,
         log_level="warning",
         log_config=None,

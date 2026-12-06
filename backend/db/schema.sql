@@ -7,6 +7,7 @@ CREATE TABLE IF NOT EXISTS users (
     role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('admin', 'user')),
     preferred_target_lang TEXT NOT NULL DEFAULT 'zh-CN',
     llm_config_encrypted TEXT NOT NULL DEFAULT '',
+    token_version INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 

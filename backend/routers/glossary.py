@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import socket
+import threading
+import time
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
@@ -13,8 +16,10 @@ from reportlab.graphics import renderSVG
 from reportlab.graphics.barcode import qr
 from reportlab.graphics.shapes import Drawing
 
+from backend import config
 from backend.db.database import get_db
 from backend.services.auth_service import get_current_user_optional, require_user
+from backend.services.security import get_client_ip
 from backend.services.translator import normalize_word, simple_lemma
 
 router = APIRouter(prefix="/api", tags=["glossary_study"])
@@ -291,11 +296,11 @@ def get_network_info(request: Request) -> dict:
 
 
 @router.get("/system/lan-qr.svg")
-def get_lan_qr_svg(request: Request, url: str = Query("")):
-    """零外网依赖，本地生成清晰 SVG 二维码，供手机/平板扫码直连并安装 PWA。"""
+def get_lan_qr_svg(request: Request):
+    """零外网依赖，仅对当前服务探测到的本机局域网 URL 生成二维码（拒绝外部任意 URL 滥用）。"""
     port = request.url.port or 8000
     scheme = request.url.scheme or "http"
-    target_url = url.strip() or f"{scheme}://{_detect_lan_ip()}:{port}"
+    target_url = f"{scheme}://{_detect_lan_ip()}:{port}"
 
     qr_widget = qr.QrCodeWidget(target_url)
     bounds = qr_widget.getBounds()
@@ -306,3 +311,23 @@ def get_lan_qr_svg(request: Request, url: str = Query("")):
     drawing.add(qr_widget)
     svg_str = renderSVG.drawToString(drawing)
     return Response(content=svg_str.encode("utf-8"), media_type="image/svg+xml")
+
+
+@router.post("/system/shutdown")
+def shutdown_desktop_app(request: Request) -> dict:
+    """
+    桌面独立软件模式专属优雅退出接口：
+    仅当 LINGOSHELF_DESKTOP_MODE=1 且请求来自本机回环地址时生效，解决无黑框软件退出后台进程问题。
+    """
+    if not config.ALLOW_DESKTOP_SHUTDOWN:
+        raise HTTPException(status_code=403, detail="当前运行模式未开放远程退出接口")
+    client_ip = get_client_ip(request)
+    if client_ip not in ("127.0.0.1", "::1", "localhost"):
+        raise HTTPException(status_code=403, detail="仅允许在本机退出桌面软件")
+
+    def _exit_later() -> None:
+        time.sleep(0.35)
+        os._exit(0)
+
+    threading.Thread(target=_exit_later, daemon=True).start()
+    return {"ok": True, "message": "LingoShelf 后台服务正在安全退出"}

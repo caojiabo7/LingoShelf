@@ -24,17 +24,38 @@ export function simpleLemma(word) {
   return w;
 }
 
+export function getCandidateLemmas(rawWord) {
+  const w = normalizeWord(rawWord).toLowerCase();
+  if (!w) return [];
+  const list = [w, simpleLemma(w)];
+  if (w.length > 4) {
+    if (w.endsWith("ied")) list.push(w.slice(0, -3) + "y");
+    if (w.endsWith("ed")) {
+      list.push(w.slice(0, -2), w.slice(0, -1));
+      if (w.length > 5 && w[w.length - 3] === w[w.length - 4]) {
+        list.push(w.slice(0, -3));
+      }
+    }
+    if (w.endsWith("ing") && w.length > 5) {
+      list.push(w.slice(0, -3), w.slice(0, -3) + "e");
+      if (w.length > 6 && w[w.length - 4] === w[w.length - 5]) {
+        list.push(w.slice(0, -4));
+      }
+    }
+  }
+  return Array.from(new Set(list));
+}
+
 export function getWordMasteryLevel(rawWord, savedLevels) {
   if (!savedLevels) return null;
-  const clean = normalizeWord(rawWord).toLowerCase();
-  if (!clean) return null;
-  if (savedLevels instanceof Map) {
-    return savedLevels.get(clean) || savedLevels.get(simpleLemma(clean)) || null;
+  const candidates = getCandidateLemmas(rawWord);
+  if (candidates.length === 0) return null;
+  for (const c of candidates) {
+    if (savedLevels instanceof Map && savedLevels.has(c)) return savedLevels.get(c);
+    if (savedLevels instanceof Set && savedLevels.has(c)) return "new";
+    if (!(savedLevels instanceof Map) && !(savedLevels instanceof Set) && savedLevels[c]) return savedLevels[c];
   }
-  if (savedLevels instanceof Set) {
-    return (savedLevels.has(clean) || savedLevels.has(simpleLemma(clean))) ? "new" : null;
-  }
-  return savedLevels[clean] || savedLevels[simpleLemma(clean)] || null;
+  return null;
 }
 
 export function isSavedWord(rawWord, savedLevels) {

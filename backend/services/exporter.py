@@ -7,9 +7,11 @@ import io
 import json
 from typing import Any
 
+from backend.services.security import sanitize_csv_cell
+
 
 def export_vocab_anki_csv(items: list[dict[str, Any]]) -> str:
-    """导出为可直接导入 Anki 的 UTF-8 BOM CSV 文件。"""
+    """导出为可直接导入 Anki 的 UTF-8 BOM CSV 文件（含防 Excel 公式注入转义）。"""
     buf = io.StringIO()
     writer = csv.writer(buf)
     writer.writerow(["Word", "Phonetic", "Meaning", "ContextSentence", "BookSource", "Note", "Tags"])
@@ -19,13 +21,13 @@ def export_vocab_anki_csv(items: list[dict[str, Any]]) -> str:
             meaning = f"[{item['pos']}] {meaning}"
         writer.writerow(
             [
-                item.get("word", ""),
-                item.get("phonetic", ""),
-                meaning,
-                item.get("source_sentence", ""),
-                item.get("book_title", ""),
-                item.get("note", ""),
-                item.get("tags", ""),
+                sanitize_csv_cell(item.get("word", "")),
+                sanitize_csv_cell(item.get("phonetic", "")),
+                sanitize_csv_cell(meaning),
+                sanitize_csv_cell(item.get("source_sentence", "")),
+                sanitize_csv_cell(item.get("book_title", "")),
+                sanitize_csv_cell(item.get("note", "")),
+                sanitize_csv_cell(item.get("tags", "")),
             ]
         )
     return "\ufeff" + buf.getvalue()
@@ -52,18 +54,18 @@ def export_vocab_markdown(items: list[dict[str, Any]]) -> str:
 
 
 def export_sentences_anki_csv(items: list[dict[str, Any]]) -> str:
-    """将重点例句导出为 Anki CSV。"""
+    """将重点例句导出为 Anki CSV（含防 Excel 公式注入转义）。"""
     buf = io.StringIO()
     writer = csv.writer(buf)
     writer.writerow(["OriginalSentence", "Translation", "GrammarNotes", "BookSource", "Tags"])
     for item in items:
         writer.writerow(
             [
-                item.get("original_text", ""),
-                item.get("translated_text", ""),
-                item.get("grammar_notes", ""),
-                item.get("book_title", ""),
-                item.get("tags", ""),
+                sanitize_csv_cell(item.get("original_text", "")),
+                sanitize_csv_cell(item.get("translated_text", "")),
+                sanitize_csv_cell(item.get("grammar_notes", "")),
+                sanitize_csv_cell(item.get("book_title", "")),
+                sanitize_csv_cell(item.get("tags", "")),
             ]
         )
     return "\ufeff" + buf.getvalue()

@@ -206,7 +206,7 @@ async function openMobileConnectModal() {
   openModal("📱 手机 / 平板扫码连接与安装 App", `<div class="empty-state">正在检测局域网连接地址...</div>`);
   try {
     const info = await api.getNetworkInfo();
-    const qrSrc = `/api/system/lan-qr.svg?url=${encodeURIComponent(info.lan_url)}`;
+    const qrSrc = `/api/system/lan-qr.svg?t=${Date.now()}`;
     openModal(
       "📱 手机 / 平板扫码连接与安装 App",
       `
@@ -215,7 +215,7 @@ async function openMobileConnectModal() {
             <img src="${qrSrc}" alt="局域网连接二维码" />
           </div>
           <div>
-            <div style="font-size:13px;color:var(--text-muted);margin-bottom:4px;">请确保手机/平板与当前电脑连接在<strong>同一个 Wi-Fi</strong> 下，然后扫码或输入：</div>
+            <div style="font-size:13px;color:var(--text-muted);margin-bottom:4px;">请确保手机/平板与当前电脑连接在<strong>同一个家庭/个人 Wi-Fi</strong> 下，然后扫码或输入：</div>
             <div style="display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;">
               <code style="padding:5px 10px;border-radius:6px;background:var(--bg-subtle);font-size:14px;font-weight:700;">${escapeHtml(info.lan_url)}</code>
               <button type="button" class="btn btn-sm btn-secondary" id="btn-copy-lan-url">复制链接</button>
@@ -225,7 +225,7 @@ async function openMobileConnectModal() {
             <strong>安装为全屏手机/平板 App（免费免上架）：</strong><br/>
             • <strong>iPhone / iPad</strong>：用 Safari 打开后点击底部「分享 ⬆️」→「添加到主屏幕」；<br/>
             • <strong>Android 手机/平板</strong>：用 Chrome / Edge 打开后点击菜单 →「安装应用 / 添加到桌面」；<br/>
-            • 电脑端可双击桌面程序或点击右上角「安装应用」作为独立窗口软件运行。
+            • <strong>安全提示</strong>：在咖啡厅、图书馆等公共 Wi-Fi 使用时，请勿分享局域网地址给陌生人，或退出后台进程。
           </div>
         </div>
       `,
@@ -292,6 +292,18 @@ async function openConcordanceModal(word) {
 
 app.openMobileConnectModal = openMobileConnectModal;
 app.openConcordanceModal = openConcordanceModal;
+app.shutdownDesktopApp = async () => {
+  if (!confirm("确定要彻底退出 LingoShelf 桌面后台服务吗？退出后下次双击桌面图标即可重新启动。")) return;
+  try {
+    await api.shutdownDesktop();
+    showToast("后台服务已安全退出，可直接关闭本窗口", "success");
+    setTimeout(() => {
+      try { window.close(); } catch {}
+    }, 600);
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+};
 
 async function bootstrap() {
   // 恢复主题

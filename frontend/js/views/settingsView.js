@@ -40,7 +40,14 @@ export async function renderSettingsView(container, app) {
             当前账号：${escapeHtml(user.username)}（${user.role === "admin" ? "管理员" : "普通读者"}） · <span id="known-words-stat">已认识词统计加载中...</span>
           </span>
         </div>
-        <button class="btn btn-sm btn-secondary" id="btn-settings-mobile-connect">📱 手机 / 平板扫码连接</button>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-sm btn-secondary" id="btn-settings-mobile-connect">📱 手机 / 平板扫码连接</button>
+          ${
+            app.meta?.can_shutdown
+              ? `<button class="btn btn-sm btn-danger" id="btn-desktop-quit" title="彻底退出 LingoShelf 桌面后台进程">⏻ 退出软件</button>`
+              : ""
+          }
+        </div>
       </div>
 
       <div class="settings-grid">
@@ -119,13 +126,19 @@ export async function renderSettingsView(container, app) {
           <div>
             <h4 style="margin:0 0 6px;">本地离线英汉词典（0ms 秒查 + 考纲标注）</h4>
             <p id="dict-status-text" style="margin:0 0 10px;font-size:13px;color:var(--text-muted);">正在检测本地词典状态...</p>
-            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-              <button type="button" class="btn btn-sm btn-secondary" id="btn-download-ecdict">一键同步 ECDICT 核心词库</button>
-              <label class="btn btn-sm btn-ghost" style="cursor:pointer;">
-                导入本地 CSV 词库
-                <input type="file" id="dict-csv-input" accept=".csv" class="hidden" />
-              </label>
-            </div>
+            ${
+              user.role === "admin"
+                ? `
+                  <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                    <button type="button" class="btn btn-sm btn-secondary" id="btn-download-ecdict">一键同步 ECDICT 核心词库</button>
+                    <label class="btn btn-sm btn-ghost" style="cursor:pointer;">
+                      导入本地 CSV 词库
+                      <input type="file" id="dict-csv-input" accept=".csv" class="hidden" />
+                    </label>
+                  </div>
+                `
+                : `<div style="font-size:12px;color:var(--text-muted);">词典由站点管理员统一维护，当前已全局生效。</div>`
+            }
           </div>
         </section>
       </div>
@@ -284,6 +297,9 @@ export async function renderSettingsView(container, app) {
 
   container.querySelector("#btn-settings-mobile-connect")?.addEventListener("click", () => {
     app.openMobileConnectModal();
+  });
+  container.querySelector("#btn-desktop-quit")?.addEventListener("click", () => {
+    app.shutdownDesktopApp();
   });
 
   // 加载累计已知词汇量

@@ -51,14 +51,22 @@ COVERS_DIR = DATA_DIR / "covers"
 PDF_CACHE_DIR = DATA_DIR / "pdf_cache"
 SECRET_KEY_FILE = DATA_DIR / ".secret_key"
 
+APP_VERSION = "1.0.1"
 HOST = os.getenv("LINGOSHELF_HOST", "127.0.0.1")
 PORT = int(os.getenv("LINGOSHELF_PORT", "8000"))
+
+# 桌面本地模式默认允许连本地 Ollama；公网服务器部署建议在 .env 设为 false 防止 SSRF
+ALLOW_PRIVATE_LLM = os.getenv("LINGOSHELF_ALLOW_PRIVATE_LLM", "true").strip().lower() in ("1", "true", "yes", "on")
+# 仅在桌面独立软件模式（desktop_app.py）下开启网页内“退出后台进程”能力，公网服务器绝不暴露
+ALLOW_DESKTOP_SHUTDOWN = os.getenv("LINGOSHELF_DESKTOP_MODE", "0").strip().lower() in ("1", "true", "yes", "on")
 
 SESSION_COOKIE_NAME = "lingoshelf_session"
 SESSION_MAX_AGE = 60 * 60 * 24 * 14  # 14 天
 
-# 上传限制
+# 上传与解压安全限制
 MAX_UPLOAD_SIZE_MB = 50
+MAX_DICT_CSV_SIZE_MB = 80
+MAX_EPUB_UNCOMPRESSED_MB = 150
 ALLOWED_EXTENSIONS = {".epub", ".txt", ".md", ".markdown", ".pdf"}
 
 # 支持的语言列表（ISO 码 -> 显示名称）

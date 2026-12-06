@@ -51,11 +51,17 @@ export async function renderPdfOriginalPage({
     })
     .join("");
 
+  const isScannedPage = words.length === 0;
+  const scanWarnHtml = isScannedPage
+    ? `<div class="word-popover-warn" style="margin-bottom:10px;">⚠️ 检测到当前 PDF 页面为<strong>纯扫描图片版（不含可选文字层）</strong>，暂无法点词或拉框翻译。建议先用免费 OCR 工具转为双层可检索 PDF 后重新导入。</div>`
+    : "";
+
   container.innerHTML = `
     <div class="pdf-stage">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;font-size:12.5px;color:var(--text-muted);flex-wrap:wrap;gap:6px;">
         <span>PDF 原版视图 · 第 ${layout.page_number} / ${layout.total_pages} 页（点词 0ms 查词 · <strong>按住鼠标拖拽拉框</strong>可精准框选任意连续几行翻译 · 顶部可切流式双语）</span>
       </div>
+      ${scanWarnHtml}
       <div class="pdf-page-box" id="pdf-page-box">
         <img class="pdf-page-img" src="${imgUrl}" alt="PDF 第 ${pageNumber} 页" draggable="false" />
         <div class="pdf-overlay-layer" id="pdf-overlay-layer">

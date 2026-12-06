@@ -4,15 +4,18 @@ from __future__ import annotations
 
 from typing import Optional
 import io
+import re
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field
 
+from backend import config
 from backend.db.database import get_db
 from backend.services.auth_service import (
     decrypt_llm_config,
     get_current_user_optional,
     get_effective_llm_config,
+    require_admin,
     require_user,
 )
 from backend.services.local_dict import (
@@ -20,6 +23,7 @@ from backend.services.local_dict import (
     get_local_dict_stats,
     import_ecdict_csv_lines,
 )
+from backend.services.security import get_client_ip, rate_limiter, validate_llm_base_url
 from backend.services.translator import (
     lookup_word,
     normalize_word,
@@ -91,8 +95,7 @@ def _find_saved_vocab_record(user_id: int, word: str, lemma: str) -> Optional[di
 
 
 def _match_user_glossary_for_text(user_id: int, text: str) -> list[dict]:
-    """扫描一段英文文本中命中的用户自定义专业术语。"""
-    lowered = text.lower()
+    """扫描一段文本中命中的用户自定义专业术语（使用词边界正则，避免短词如 AI/cat 子串误命中）。"""
     with get_db() as conn:
         rows = conn.execute(
             "SELECT id, term, term_lower, translation, domain, note FROM glossary_terms WHERE user_id = ?",
@@ -100,7 +103,15 @@ def _match_user_glossary_for_text(user_id: int, text: str) -> list[dict]:
         ).fetchall()
     hits = []
     for r in rows:
-        if r["term_lower"] and r["term_lower"] in lowered:
+        t = (r["term_lower"] or "").strip()
+        if not t:
+            continue
+        # 英文/数字术语严格按词边界匹配，避免 AI 误中 wait、cat 误中 education
+        if re.fullmatch(r"[A-Za-z0-9 _'-]+", t):
+            pat = re.compile(rf"(?<![A-Za-z0-9]){re.escape(t)}(?![A-Za-z0-9])", re.IGNORECASE)
+            if pat.search(text):
+                hits.append(dict(r))
+        elif t in text.lower():
             hits.append(dict(r))
     return hits[:12]
 
@@ -119,17 +130,19 @@ def _is_word_known(user_id: int, word: str, lemma: str) -> bool:
 @router.post("/word")
 async def api_lookup_word(
     payload: WordLookupPayload,
+    request: Request,
     user: Optional[dict] = Depends(get_current_user_optional),
 ) -> dict:
     """查询单词释义、音标、考纲标签、专业术语匹配、已知状态与跨书重逢历史。"""
-    llm_cfg = get_effective_llm_config(user)
+    rate_limiter.check(f"word:{user['id'] if user else get_client_ip(request)}", max_requests=180, window_seconds=60)
+    llm_cfg = get_effective_llm_config(user) if user else {}
     result = await lookup_word(
         word=payload.word,
         context_sentence=payload.context_sentence,
         source_lang=payload.source_lang,
         target_lang=payload.target_lang,
         llm_cfg=llm_cfg,
-        force_ai=payload.force_ai,
+        force_ai=payload.force_ai and bool(user),
     )
     if user:
         uid = int(user["id"])
@@ -154,10 +167,13 @@ async def api_lookup_word(
 @router.post("/sentence")
 async def api_translate_sentence(
     payload: SentenceTranslatePayload,
+    request: Request,
     user: Optional[dict] = Depends(get_current_user_optional),
 ) -> dict:
-    """翻译单句或选中文本（自动携带命中的用户专业术语表 + 语法拆解）。"""
-    llm_cfg = get_effective_llm_config(user)
+    """翻译单句或选中文本（含限流保护、专业术语表约束与语法拆解）。"""
+    limit = 90 if user else 30
+    rate_limiter.check(f"sent:{user['id'] if user else get_client_ip(request)}", max_requests=limit, window_seconds=60)
+    llm_cfg = get_effective_llm_config(user) if user else {}
     glossary_hints = _match_user_glossary_for_text(int(user["id"]), payload.text) if user else []
     return await translate_sentence(
         text=payload.text,
@@ -172,10 +188,13 @@ async def api_translate_sentence(
 @router.post("/paragraphs")
 async def api_translate_paragraphs(
     payload: BatchParagraphPayload,
+    request: Request,
     user: Optional[dict] = Depends(get_current_user_optional),
 ) -> dict:
-    """批量翻译段落（用于逐段双语对照模式）。"""
-    llm_cfg = get_effective_llm_config(user)
+    """批量翻译段落（用于逐段双语对照模式，游客不消耗站长全局大模型额度）。"""
+    limit = 40 if user else 12
+    rate_limiter.check(f"para:{user['id'] if user else get_client_ip(request)}", max_requests=limit, window_seconds=60)
+    llm_cfg = get_effective_llm_config(user) if user else {}
     items = await translate_paragraphs_batch(
         texts=payload.texts,
         source_lang=payload.source_lang,
@@ -188,9 +207,11 @@ async def api_translate_paragraphs(
 @router.post("/test-llm")
 async def api_test_llm(
     payload: TestLLMPayload,
+    request: Request,
     user: dict = Depends(require_user),
 ) -> dict:
-    """测试表单中或已保存的大模型配置连通性。"""
+    """测试表单中或已保存的大模型配置连通性（含 SSRF 地址校验与限流）。"""
+    rate_limiter.check(f"test_llm:{user['id']}", max_requests=10, window_seconds=60)
     saved = decrypt_llm_config(user.get("llm_config_encrypted", ""))
     cfg = {
         "base_url": payload.base_url.strip() or saved["base_url"],
@@ -199,6 +220,10 @@ async def api_test_llm(
     }
     if not cfg["base_url"] or not cfg["model"]:
         raise HTTPException(status_code=400, detail="请先填写 Base URL 和 Model")
+    try:
+        cfg["base_url"] = validate_llm_base_url(cfg["base_url"])
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return await test_llm_connection(cfg)
 
 
@@ -209,8 +234,8 @@ def api_local_dict_status() -> dict:
 
 
 @router.post("/dict/download-ecdict")
-async def api_download_ecdict(user: dict = Depends(require_user)) -> dict:
-    """一键从开源 ECDICT 下载并导入高频+考纲核心英汉词库。"""
+async def api_download_ecdict(user: dict = Depends(require_admin)) -> dict:
+    """仅管理员可触发：从开源 ECDICT 下载并导入高频+考纲核心英汉词库。"""
     try:
         res = await download_and_import_ecdict(core_only=True)
     except Exception as exc:
@@ -222,13 +247,23 @@ async def api_download_ecdict(user: dict = Depends(require_user)) -> dict:
 @router.post("/dict/upload-csv")
 async def api_upload_ecdict_csv(
     file: UploadFile = File(...),
-    user: dict = Depends(require_user),
+    user: dict = Depends(require_admin),
 ) -> dict:
-    """手动上传本地 ECDICT 格式 CSV 词典文件导入。"""
-    raw = await file.read()
-    if not raw:
+    """仅管理员可触发：手动上传本地 ECDICT 格式 CSV 词典文件导入（带大小限制）。"""
+    max_bytes = config.MAX_DICT_CSV_SIZE_MB * 1024 * 1024
+    chunks: list[bytes] = []
+    total_size = 0
+    while True:
+        chunk = await file.read(1024 * 1024)
+        if not chunk:
+            break
+        total_size += len(chunk)
+        if total_size > max_bytes:
+            raise HTTPException(status_code=413, detail=f"词典 CSV 超过 {config.MAX_DICT_CSV_SIZE_MB} MB 限制")
+        chunks.append(chunk)
+    if total_size == 0:
         raise HTTPException(status_code=400, detail="上传文件为空")
-    text = raw.decode("utf-8-sig", errors="replace")
+    text = b"".join(chunks).decode("utf-8-sig", errors="replace")
     res = import_ecdict_csv_lines(io.StringIO(text), core_only=False)
     stats = get_local_dict_stats()
     return {"ok": True, **res, **stats}

@@ -13,6 +13,7 @@ import httpx
 from backend import config
 from backend.db.database import get_db
 from backend.services.local_dict import lookup_local_dict
+from backend.services.security import validate_llm_base_url
 
 # MyMemory 使用的语言代码映射
 MYMEMORY_LANG_MAP = {
@@ -129,12 +130,12 @@ async def _call_openai_compat(
     user_prompt: str,
     timeout: float = 25.0,
 ) -> str:
-    """调用 OpenAI 兼容的 Chat Completions 接口（兼容 DeepSeek / OpenAI / Gemini / Ollama 等）。"""
-    base_url = llm_cfg["base_url"].rstrip("/")
-    if not base_url.endswith("/chat/completions"):
-        endpoint = f"{base_url}/chat/completions"
+    """调用 OpenAI 兼容的 Chat Completions 接口（兼容 DeepSeek / OpenAI / Gemini / Ollama 等，含 SSRF 校验）。"""
+    safe_base = validate_llm_base_url(llm_cfg["base_url"]).rstrip("/")
+    if not safe_base.endswith("/chat/completions"):
+        endpoint = f"{safe_base}/chat/completions"
     else:
-        endpoint = base_url
+        endpoint = safe_base
 
     headers = {"Content-Type": "application/json"}
     if llm_cfg.get("api_key"):

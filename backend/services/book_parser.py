@@ -17,6 +17,14 @@ from PIL import Image
 
 from backend import config
 
+# 安全 XML 解析器：禁用外部实体解析与网络访问，防范 XXE 与实体膨胀攻击
+SAFE_XML_PARSER = etree.XMLParser(
+    resolve_entities=False,
+    no_network=True,
+    dtd_validation=False,
+    load_dtd=False,
+)
+
 # 英文常见缩写词，避免误判为句尾标点
 ABBREVIATIONS = {
     "mr.", "mrs.", "ms.", "dr.", "prof.", "sr.", "jr.", "st.", "vs.", "etc.",
@@ -384,11 +392,20 @@ def parse_epub(file_path: Path, default_title: str) -> ParsedBook:
     total_words = 0
 
     with zipfile.ZipFile(file_path, "r") as zf:
+        # Zip Bomb 防护：校验解压后总体积与成员数量上限
+        infos = zf.infolist()
+        if len(infos) > 5000:
+            raise ValueError("EPUB 内部文件数量异常过多，已拒绝解析")
+        total_uncompressed = sum(info.file_size for info in infos)
+        max_uncompressed = config.MAX_EPUB_UNCOMPRESSED_MB * 1024 * 1024
+        if total_uncompressed > max_uncompressed:
+            raise ValueError(f"EPUB 解压体积超过安全限制（{config.MAX_EPUB_UNCOMPRESSED_MB} MB）")
+
         names = set(zf.namelist())
         opf_path = ""
 
         if "META-INF/container.xml" in names:
-            container_xml = etree.fromstring(zf.read("META-INF/container.xml"))
+            container_xml = etree.fromstring(zf.read("META-INF/container.xml"), parser=SAFE_XML_PARSER)
             rootfile = container_xml.find(".//{*}rootfile")
             if rootfile is not None:
                 opf_path = rootfile.attrib.get("full-path", "")
@@ -406,7 +423,7 @@ def parse_epub(file_path: Path, default_title: str) -> ParsedBook:
         toc_map: dict[str, str] = {}
 
         if opf_path and opf_path in names:
-            opf_root = etree.fromstring(zf.read(opf_path))
+            opf_root = etree.fromstring(zf.read(opf_path), parser=SAFE_XML_PARSER)
 
             # 元数据提取
             t_el = opf_root.find(".//{*}metadata/{*}title")
@@ -452,7 +469,7 @@ def parse_epub(file_path: Path, default_title: str) -> ParsedBook:
             for item in manifest.values():
                 if item["href"].lower().endswith(".ncx") and item["href"] in names:
                     try:
-                        ncx_root = etree.fromstring(zf.read(item["href"]))
+                        ncx_root = etree.fromstring(zf.read(item["href"]), parser=SAFE_XML_PARSER)
                         ncx_dir = posixpath.dirname(item["href"])
                         for nav_point in ncx_root.findall(".//{*}navPoint"):
                             label_el = nav_point.find(".//{*}navLabel/{*}text")

@@ -106,12 +106,26 @@ def _format_book_item(row: dict, progress_map: dict[int, dict]) -> dict:
 
 
 @router.get("/covers/{filename}")
-def get_cover_image(filename: str):
-    """安全返回书籍封面图片。"""
+def get_cover_image(
+    filename: str,
+    user: Optional[dict] = Depends(get_current_user_optional),
+):
+    """安全返回书籍封面图片（防止路径穿越并校验私有书封面读取权限）。"""
     safe_name = Path(filename).name
-    target = (config.COVERS_DIR / safe_name).resolve()
-    if not str(target).startswith(str(config.COVERS_DIR.resolve())) or not target.exists():
+    covers_root = config.COVERS_DIR.resolve()
+    target = (covers_root / safe_name).resolve()
+    if not target.is_relative_to(covers_root) or not target.exists():
         raise HTTPException(status_code=404, detail="封面不存在")
+
+    # 若封面关联了某本私有书，则校验当前用户权限
+    with get_db() as conn:
+        book_row = conn.execute(
+            "SELECT visibility, owner_id FROM books WHERE cover_path = ? LIMIT 1",
+            (safe_name,),
+        ).fetchone()
+    if book_row and not _can_read_book(dict(book_row), user):
+        raise HTTPException(status_code=403, detail="无权访问此封面")
+
     return FileResponse(str(target), media_type="image/jpeg")
 
 
@@ -245,12 +259,22 @@ async def upload_book(
             detail=f"不支持的文件格式 {ext}，目前支持：{', '.join(sorted(config.ALLOWED_EXTENSIONS))}",
         )
 
-    raw_bytes = await file.read()
+    # 分块流式读取上传文件，超限时立刻中断，防止大文件打爆内存
     max_bytes = config.MAX_UPLOAD_SIZE_MB * 1024 * 1024
-    if len(raw_bytes) == 0:
+    chunks: list[bytes] = []
+    total_size = 0
+    while True:
+        chunk = await file.read(1024 * 1024)
+        if not chunk:
+            break
+        total_size += len(chunk)
+        if total_size > max_bytes:
+            raise HTTPException(status_code=413, detail=f"文件超过 {config.MAX_UPLOAD_SIZE_MB} MB 大小限制")
+        chunks.append(chunk)
+
+    if total_size == 0:
         raise HTTPException(status_code=400, detail="上传文件为空")
-    if len(raw_bytes) > max_bytes:
-        raise HTTPException(status_code=400, detail=f"文件超过 {config.MAX_UPLOAD_SIZE_MB} MB 大小限制")
+    raw_bytes = b"".join(chunks)
 
     # 权限校验：仅管理员可发布到公共书库
     final_visibility = "public" if (visibility == "public" and user["role"] == "admin") else "private"
@@ -498,12 +522,14 @@ async def export_bilingual_book(
         raise HTTPException(status_code=404, detail="未找到可导出的章节")
 
     llm_cfg = get_effective_llm_config(user)
+    # 安全防刷：未登录游客导出双语书时仅复用缓存，禁止触发批量大模型扣费
+    allow_auto_translate = auto_translate and bool(user)
     enriched = await build_bilingual_chapters(
         book=book,
         chapters=[dict(r) for r in rows],
         target_lang=target_lang,
         llm_cfg=llm_cfg,
-        auto_translate=auto_translate,
+        auto_translate=allow_auto_translate,
     )
 
     safe_stem = re.sub(r"[^A-Za-z0-9_-]+", "_", book["title"])[:40].strip("_") or f"book_{book_id}"

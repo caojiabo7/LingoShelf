@@ -148,4 +148,5 @@ export const api = {
 
   searchConcordance: (word) => apiRequest(`/api/concordance?word=${encodeURIComponent(word)}`),
   getNetworkInfo: () => apiRequest("/api/system/network-info"),
+  shutdownDesktop: () => apiRequest("/api/system/shutdown", { method: "POST" }),
 };
