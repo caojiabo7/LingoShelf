@@ -12,7 +12,7 @@ export function escapeHtml(str) {
 }
 
 export function normalizeWord(raw) {
-  return String(raw || "").replace(/^[^A-Za-z0-9\u00c0-\u024f]+|[^A-Za-z0-9\u00c0-\u024f]+$/g, "");
+  return String(raw || "").replace(/^[^A-Za-z0-9\u00c0-\u024f\u4e00-\u9fff]+|[^A-Za-z0-9\u00c0-\u024f\u4e00-\u9fff]+$/g, "");
 }
 
 export function simpleLemma(word) {
@@ -68,6 +68,33 @@ export function isSavedWord(rawWord, savedLevels) {
  * - learning (repetitions == 2): 极淡蓝色细下划线
  * - mastered (repetitions >= 3): 隐去视觉高亮，仅保留数据标记
  */
+const zhSegmenter =
+  typeof Intl !== "undefined" && typeof Intl.Segmenter === "function"
+    ? new Intl.Segmenter("zh-CN", { granularity: "word" })
+    : null;
+
+function wrapWordSpan(word, savedLevels) {
+  const level = getWordMasteryLevel(word, savedLevels);
+  const levelCls = level ? ` is-saved-vocab vocab-${level}` : "";
+  const titleAttr = level === "mastered" ? ' title="✓ 已掌握词汇"' : "";
+  return `<span class="r-word${levelCls}" data-word="${escapeHtml(word)}"${titleAttr}>${escapeHtml(word)}</span>`;
+}
+
+function renderNonLatinSegment(segment, savedLevels) {
+  if (!segment || !zhSegmenter || !/[\u4e00-\u9fff]/.test(segment)) {
+    return escapeHtml(segment);
+  }
+  let out = "";
+  for (const part of zhSegmenter.segment(segment)) {
+    if (part.isWordLike && /[\u4e00-\u9fff]/.test(part.segment)) {
+      out += wrapWordSpan(part.segment, savedLevels);
+    } else {
+      out += escapeHtml(part.segment);
+    }
+  }
+  return out;
+}
+
 export function renderInteractiveSentenceHtml(sentenceText, savedLevels) {
   const tokenRegex = /([A-Za-z\u00c0-\u024f]+(?:['’-][A-Za-z\u00c0-\u024f]+)*)/g;
   let lastIndex = 0;
@@ -76,18 +103,15 @@ export function renderInteractiveSentenceHtml(sentenceText, savedLevels) {
 
   while ((match = tokenRegex.exec(sentenceText)) !== null) {
     if (match.index > lastIndex) {
-      html += escapeHtml(sentenceText.slice(lastIndex, match.index));
+      html += renderNonLatinSegment(sentenceText.slice(lastIndex, match.index), savedLevels);
     }
     const word = match[0];
-    const level = getWordMasteryLevel(word, savedLevels);
-    const levelCls = level ? ` is-saved-vocab vocab-${level}` : "";
-    const titleAttr = level === "mastered" ? ' title="✓ 已掌握词汇"' : "";
-    html += `<span class="r-word${levelCls}" data-word="${escapeHtml(word)}"${titleAttr}>${escapeHtml(word)}</span>`;
+    html += wrapWordSpan(word, savedLevels);
     lastIndex = match.index + word.length;
   }
 
   if (lastIndex < sentenceText.length) {
-    html += escapeHtml(sentenceText.slice(lastIndex));
+    html += renderNonLatinSegment(sentenceText.slice(lastIndex), savedLevels);
   }
   return html;
 }

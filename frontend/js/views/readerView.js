@@ -1024,6 +1024,9 @@ export async function renderReaderView(container, app, bookId, queryParams) {
       if (wordEl) {
         const sel = window.getSelection();
         if (sel && sel.toString().trim().includes(" ")) return;
+        if (sel && !sel.isCollapsed) {
+          try { sel.removeAllRanges(); } catch {}
+        }
 
         e.stopPropagation();
         const sentSpan = wordEl.closest(".r-sentence");
@@ -1081,12 +1084,25 @@ export async function renderReaderView(container, app, bookId, queryParams) {
       hideSelectionFab();
       return;
     }
-    const text = sel.toString().trim();
-    if (text.length < 2 || !stageEl.contains(sel.anchorNode)) {
+    let text = sel.toString().trim();
+    if (!text || !stageEl.contains(sel.anchorNode)) {
       hideSelectionFab();
       return;
     }
-    const isSingleWord = !text.includes(" ") && /^[A-Za-z\u00c0-\u024f'-]{2,24}$/.test(text);
+    // 平板触屏整词吸附：若选区起止落在同一个 .r-word 单词节点内（比如误选到单个字母），自动补全为完整单词
+    const anchorEl = sel.anchorNode?.nodeType === 3 ? sel.anchorNode.parentElement : sel.anchorNode;
+    const focusEl = sel.focusNode?.nodeType === 3 ? sel.focusNode.parentElement : sel.focusNode;
+    const anchorWord = anchorEl?.closest?.(".r-word");
+    const focusWord = focusEl?.closest?.(".r-word");
+    if (anchorWord && anchorWord === focusWord) {
+      const fullWord = anchorWord.getAttribute("data-word");
+      if (fullWord) text = fullWord;
+    }
+    if (text.length < 2) {
+      hideSelectionFab();
+      return;
+    }
+    const isSingleWord = !text.includes(" ") && (/^[A-Za-z\u00c0-\u024f'-]{2,24}$/.test(text) || /^[\u4e00-\u9fff]{1,6}$/.test(text));
     if (!isSingleWord && !text.includes(" ") && text.length < 4) {
       hideSelectionFab();
       return;
@@ -1273,7 +1289,7 @@ export async function renderReaderView(container, app, bookId, queryParams) {
   selectionFab.addEventListener("click", () => {
     const text = selectionFab.dataset.selectedText || "";
     if (!text) return;
-    const isSingleWord = !text.includes(" ") && /^[A-Za-z\u00c0-\u024f'-]{2,24}$/.test(text);
+    const isSingleWord = !text.includes(" ") && (/^[A-Za-z\u00c0-\u024f'-]{2,24}$/.test(text) || /^[\u4e00-\u9fff]{1,6}$/.test(text));
     if (isSingleWord) {
       const rect = selectionFab.getBoundingClientRect();
       hideSelectionFab();

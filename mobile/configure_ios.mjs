@@ -15,8 +15,8 @@ const pbxprojPath = path.join(__dirname, "ios", "App", "App.xcodeproj", "project
 
 if (fs.existsSync(pbxprojPath)) {
   let pbx = fs.readFileSync(pbxprojPath, "utf-8");
-  pbx = pbx.replace(/MARKETING_VERSION = [^;]+;/g, "MARKETING_VERSION = 1.1.0;");
-  pbx = pbx.replace(/CURRENT_PROJECT_VERSION = [^;]+;/g, "CURRENT_PROJECT_VERSION = 10100;");
+  pbx = pbx.replace(/MARKETING_VERSION = [^;]+;/g, "MARKETING_VERSION = 1.1.1;");
+  pbx = pbx.replace(/CURRENT_PROJECT_VERSION = [^;]+;/g, "CURRENT_PROJECT_VERSION = 10101;");
   fs.writeFileSync(pbxprojPath, pbx, "utf-8");
 }
 

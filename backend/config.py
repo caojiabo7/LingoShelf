@@ -57,7 +57,7 @@ COVERS_DIR = DATA_DIR / "covers"
 PDF_CACHE_DIR = DATA_DIR / "pdf_cache"
 SECRET_KEY_FILE = DATA_DIR / ".secret_key"
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.1"
 HOST = os.getenv("LINGOSHELF_HOST", "127.0.0.1")
 PORT = int(os.getenv("LINGOSHELF_PORT", "8000"))
 

@@ -904,7 +904,7 @@ export const offlineApi = {
     const isNative = Boolean(window.Capacitor?.isNativePlatform?.());
     return {
       app_name: "LingoShelf",
-      version: "1.1.0",
+      version: "1.1.1",
       offline_mode: true,
       is_native_app: isNative,
       can_shutdown: false,
