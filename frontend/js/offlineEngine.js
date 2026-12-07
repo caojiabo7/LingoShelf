@@ -484,6 +484,189 @@ async function parseEpubFile(file) {
   return { title, author, description, chapters, word_count: totalWords };
 }
 
+/**
+ * 将 PDF.js 返回的碎片化 textContent.items 按行排序并根据字距精确合并为完整单词与自然行。
+ * 解决部分 PDF 将一个英文单词拆成多个单字母 glyph run 导致只能选到单个字母的问题。
+ */
+function reconstructPdfLinesAndWords(tcItems, viewport, pdfjs) {
+  const rawRuns = [];
+  const vpW = viewport ? viewport.width : 1;
+  const vpH = viewport ? viewport.height : 1;
+
+  for (const item of tcItems || []) {
+    const rawStr = String(item.str || "");
+    if (!rawStr) continue;
+    if (!item.transform) continue;
+
+    let x0, y0, x1, y1, fontH;
+    if (viewport && pdfjs) {
+      const tx = pdfjs.Util.transform(viewport.transform, item.transform);
+      const x = tx[4];
+      const y = tx[5];
+      fontH = Math.max(Math.hypot(tx[2], tx[3]), 8);
+      const scale = viewport.scale || 1;
+      const w = Math.max((item.width || 0) * scale, rawStr.trim().length * fontH * 0.45);
+      x0 = Math.max(0, x / vpW);
+      y0 = Math.max(0, (y - fontH) / vpH);
+      x1 = Math.min(1, (x + w) / vpW);
+      y1 = Math.min(1, y / vpH);
+    } else {
+      // 仅提取流式正文时使用 PDF 原生坐标系（y 向上，取反以便从上到下排序）
+      const x = item.transform[4] || 0;
+      const y = -(item.transform[5] || 0);
+      fontH = Math.max(Math.hypot(item.transform[2] || 0, item.transform[3] || 0), 8);
+      const w = Math.max(item.width || 0, rawStr.trim().length * fontH * 0.45);
+      x0 = x;
+      y0 = y - fontH;
+      x1 = x + w;
+      y1 = y;
+    }
+
+    rawRuns.push({
+      str: rawStr,
+      x0,
+      y0,
+      x1,
+      y1,
+      yc: (y0 + y1) / 2,
+      h: Math.max(y1 - y0, 1e-4),
+      hasEOL: Boolean(item.hasEOL),
+    });
+  }
+
+  if (rawRuns.length === 0) return { lines: [], words: [], blocks: [] };
+
+  // 按中心 Y 分行（容差 0.55 倍行高）
+  rawRuns.sort((a, b) => a.yc - b.yc || a.x0 - b.x0);
+  const lineClusters = [];
+  for (const run of rawRuns) {
+    let target = null;
+    for (let i = lineClusters.length - 1; i >= Math.max(0, lineClusters.length - 4); i--) {
+      const cl = lineClusters[i];
+      if (Math.abs(run.yc - cl.yc) <= Math.max(cl.h, run.h) * 0.55) {
+        target = cl;
+        break;
+      }
+    }
+    if (!target) {
+      target = { yc: run.yc, h: run.h, runs: [] };
+      lineClusters.push(target);
+    }
+    target.runs.push(run);
+  }
+
+  const lines = [];
+  const words = [];
+  const blocks = [];
+
+  lineClusters.forEach((cl, lineIdx) => {
+    cl.runs.sort((a, b) => a.x0 - b.x0);
+
+    // 先把同一行内相邻字距极小的字符/碎片合并成完整词段
+    const mergedTokens = [];
+    for (const run of cl.runs) {
+      const raw = run.str;
+      if (!raw.trim()) {
+        // 显式空格 run：标记下一个 token 必须断开
+        if (mergedTokens.length > 0) mergedTokens[mergedTokens.length - 1].forceBreakAfter = true;
+        continue;
+      }
+      // 如果单个 run 自身包含多个空格分隔的词，按比例拆分其水平坐标
+      const pieces = raw.split(/(\s+)/);
+      const totalLen = Math.max(1, raw.length);
+      let cursor = run.x0;
+      const runWidth = Math.max(run.x1 - run.x0, 1e-5);
+
+      for (const piece of pieces) {
+        if (!piece) continue;
+        const pw = runWidth * (piece.length / totalLen);
+        const px0 = cursor;
+        const px1 = cursor + pw;
+        cursor = px1;
+
+        if (/^\s+$/.test(piece)) {
+          if (mergedTokens.length > 0) mergedTokens[mergedTokens.length - 1].forceBreakAfter = true;
+          continue;
+        }
+
+        const prev = mergedTokens[mergedTokens.length - 1];
+        const avgCharW = Math.max(
+          prev ? (prev.x1 - prev.x0) / Math.max(1, prev.text.length) : 0,
+          pw / Math.max(1, piece.length),
+          run.h * 0.35
+        );
+        const gap = prev ? px0 - prev.x1 : Infinity;
+        // 判定是否属于同一个单词的拆分字母：未遇显式空格且水平间距远小于正常词间空格
+        const bothAlpha = prev && /^[A-Za-z0-9'-]+$/.test(prev.text) && /^[A-Za-z0-9'-]+$/.test(piece);
+        const maxJoinRatio = bothAlpha && (prev.text.length <= 2 || piece.length <= 2) ? 0.45 : 0.32;
+        const shouldJoin =
+          prev &&
+          !prev.forceBreakAfter &&
+          gap <= avgCharW * maxJoinRatio &&
+          gap >= -avgCharW * 0.8;
+
+        if (shouldJoin) {
+          prev.text += piece;
+          prev.x0 = Math.min(prev.x0, px0);
+          prev.y0 = Math.min(prev.y0, run.y0);
+          prev.x1 = Math.max(prev.x1, px1);
+          prev.y1 = Math.max(prev.y1, run.y1);
+        } else {
+          mergedTokens.push({
+            text: piece,
+            x0: px0,
+            y0: run.y0,
+            x1: px1,
+            y1: run.y1,
+            forceBreakAfter: false,
+          });
+        }
+      }
+    }
+
+    if (mergedTokens.length === 0) return;
+
+    const lineText = mergedTokens.map((t) => t.text).join(" ").replace(/\s+/g, " ").trim();
+    const lx0 = Math.min(...mergedTokens.map((t) => t.x0));
+    const ly0 = Math.min(...mergedTokens.map((t) => t.y0));
+    const lx1 = Math.max(...mergedTokens.map((t) => t.x1));
+    const ly1 = Math.max(...mergedTokens.map((t) => t.y1));
+
+    lines.push({ text: lineText, x0: lx0, y0: ly0, x1: lx1, y1: ly1, h: ly1 - ly0 });
+    for (const tk of mergedTokens) {
+      words.push({
+        text: tk.text,
+        x0: tk.x0,
+        y0: tk.y0,
+        x1: tk.x1,
+        y1: tk.y1,
+        block_no: lineIdx,
+        context: lineText,
+      });
+    }
+  });
+
+  // 合并邻近行为段落块
+  let curBlock = null;
+  for (const ln of lines) {
+    if (!curBlock || Math.abs(ln.y0 - curBlock.y1) > Math.max(ln.h, 0.015) * 1.6) {
+      curBlock = { block_no: blocks.length, x0: ln.x0, y0: ln.y0, x1: ln.x1, y1: ln.y1, text: ln.text };
+      blocks.push(curBlock);
+    } else {
+      curBlock.x0 = Math.min(curBlock.x0, ln.x0);
+      curBlock.y0 = Math.min(curBlock.y0, ln.y0);
+      curBlock.x1 = Math.max(curBlock.x1, ln.x1);
+      curBlock.y1 = Math.max(curBlock.y1, ln.y1);
+      curBlock.text = (curBlock.text.endsWith("-")
+        ? curBlock.text.slice(0, -1) + ln.text
+        : curBlock.text + " " + ln.text
+      ).replace(/\s+/g, " ");
+    }
+  }
+
+  return { lines, words, blocks };
+}
+
 async function parsePdfFile(file) {
   const pdfjs = await loadPdfJs();
   const buf = await file.arrayBuffer();
@@ -499,23 +682,13 @@ async function parsePdfFile(file) {
   for (let p = 1; p <= pdf.numPages; p++) {
     const page = await pdf.getPage(p);
     const tc = await page.getTextContent();
-    const lines = [];
-    let curLine = [];
-    let lastY = null;
-    for (const item of tc.items || []) {
-      const str = (item.str || "").trim();
-      if (!str) continue;
-      const y = item.transform ? item.transform[5] : 0;
-      if (lastY !== null && Math.abs(y - lastY) > 6) {
-        if (curLine.length) lines.push(curLine.join(" "));
-        curLine = [str];
-      } else {
-        curLine.push(str);
-      }
-      lastY = y;
-    }
-    if (curLine.length) lines.push(curLine.join(" "));
-    const paras = lines.length ? [lines.join(" ")] : ["（本页为扫描图片页，请使用上方「PDF 原版视图」浏览）"];
+    const { blocks, lines } = reconstructPdfLinesAndWords(tc.items, null, null);
+    const paras =
+      blocks.length > 0
+        ? blocks.map((b) => b.text).filter(Boolean)
+        : lines.length > 0
+        ? [lines.map((l) => l.text).join(" ")]
+        : ["（本页为扫描图片页，请使用上方「PDF 原版视图」浏览）"];
     const ch = buildChapterStructured(p - 1, `第 ${p} 页`, paras);
     totalWords += ch.word_count;
     chapters.push(ch);
@@ -1007,57 +1180,7 @@ export const offlineApi = {
     const imageUrl = canvas.toDataURL("image/png");
 
     const tc = await page.getTextContent();
-    const words = [];
-    const blocks = [];
-    const lineGroups = [];
-
-    for (const item of tc.items || []) {
-      const str = (item.str || "").trim();
-      if (!str || !item.transform) continue;
-      const tx = pdfjs.Util.transform(viewport.transform, item.transform);
-      const x = tx[4];
-      const y = tx[5];
-      const h = Math.max(Math.hypot(tx[2], tx[3]), 10);
-      const w = Math.max((item.width || str.length * 5) * scale, 8);
-      const x0 = Math.max(0, x / viewport.width);
-      const y0 = Math.max(0, (y - h) / viewport.height);
-      const x1 = Math.min(1, (x + w) / viewport.width);
-      const y1 = Math.min(1, y / viewport.height);
-
-      // 将短语按空格拆为单词框，支持精准点词和拖拽拉框
-      const parts = str.split(/\s+/).filter(Boolean);
-      const totalChars = Math.max(1, parts.reduce((acc, p) => acc + p.length, 0));
-      let curX = x0;
-      parts.forEach((p) => {
-        const pw = (x1 - x0) * (p.length / totalChars);
-        words.push({
-          text: p,
-          x0: curX,
-          y0,
-          x1: Math.min(1, curX + pw),
-          y1,
-          block_no: lineGroups.length,
-          context: str,
-        });
-        curX += pw + (parts.length > 1 ? 0.004 : 0);
-      });
-      lineGroups.push({ text: str, x0, y0, x1, y1 });
-    }
-
-    // 简单合并邻近行为块按钮
-    let curBlock = null;
-    lineGroups.forEach((ln) => {
-      if (!curBlock || Math.abs(ln.y0 - curBlock.y1) > 0.03) {
-        curBlock = { block_no: blocks.length, x0: ln.x0, y0: ln.y0, x1: ln.x1, y1: ln.y1, text: ln.text };
-        blocks.push(curBlock);
-      } else {
-        curBlock.x0 = Math.min(curBlock.x0, ln.x0);
-        curBlock.y0 = Math.min(curBlock.y0, ln.y0);
-        curBlock.x1 = Math.max(curBlock.x1, ln.x1);
-        curBlock.y1 = Math.max(curBlock.y1, ln.y1);
-        curBlock.text += " " + ln.text;
-      }
-    });
+    const { words, blocks } = reconstructPdfLinesAndWords(tc.items, viewport, pdfjs);
 
     return {
       page_number: pageNo,
@@ -1341,7 +1464,7 @@ export const offlineApi = {
 
   async translateParagraphs(payload) {
     await ensureInitialized();
-    const paragraphs = payload.paragraphs || [];
+    const paragraphs = payload.texts || payload.paragraphs || [];
     const results = [];
     for (const p of paragraphs) {
       const res = await this.translateSentence({

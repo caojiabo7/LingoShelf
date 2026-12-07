@@ -1082,18 +1082,24 @@ export async function renderReaderView(container, app, bookId, queryParams) {
       return;
     }
     const text = sel.toString().trim();
-    if (text.length < 3 || !stageEl.contains(sel.anchorNode)) {
+    if (text.length < 2 || !stageEl.contains(sel.anchorNode)) {
       hideSelectionFab();
       return;
     }
-    if (!text.includes(" ") && text.length < 18) {
+    const isSingleWord = !text.includes(" ") && /^[A-Za-z\u00c0-\u024f'-]{2,24}$/.test(text);
+    if (!isSingleWord && !text.includes(" ") && text.length < 4) {
       hideSelectionFab();
       return;
     }
     const range = sel.getRangeAt(0);
     const rect = range.getBoundingClientRect();
-    selectionFab.style.left = `${Math.min(window.innerWidth - 130, Math.max(12, rect.left + rect.width / 2 - 54))}px`;
-    selectionFab.style.top = `${Math.max(68, rect.top - 38)}px`;
+    if (!rect || (rect.width === 0 && rect.height === 0)) {
+      hideSelectionFab();
+      return;
+    }
+    selectionFab.textContent = isSingleWord ? `查词：${text}` : "翻译选中内容";
+    selectionFab.style.left = `${Math.min(window.innerWidth - 140, Math.max(12, rect.left + rect.width / 2 - 58))}px`;
+    selectionFab.style.top = `${Math.max(68, rect.top - 42)}px`;
     selectionFab.dataset.selectedText = text;
     selectionFab.classList.remove("hidden");
   };
@@ -1122,18 +1128,29 @@ export async function renderReaderView(container, app, bookId, queryParams) {
     }
   };
 
+  let selChangeTimer = null;
+  const onSelectionChange = () => {
+    clearTimeout(selChangeTimer);
+    selChangeTimer = setTimeout(() => onMouseUp(), 180);
+  };
+
   document.addEventListener("mouseup", onMouseUp);
+  document.addEventListener("touchend", onSelectionChange, { passive: true });
+  document.addEventListener("selectionchange", onSelectionChange);
   document.addEventListener("click", onDocClick);
   window.addEventListener("scroll", onScrollProgress, { passive: true });
 
   app.setCleanup(() => {
     stopTts();
     clearTimeout(state.scrollSaveTimer);
+    clearTimeout(selChangeTimer);
     if (typeof state.pdfCleanup === "function") {
       state.pdfCleanup();
       state.pdfCleanup = null;
     }
     document.removeEventListener("mouseup", onMouseUp);
+    document.removeEventListener("touchend", onSelectionChange);
+    document.removeEventListener("selectionchange", onSelectionChange);
     document.removeEventListener("click", onDocClick);
     window.removeEventListener("scroll", onScrollProgress);
   });
@@ -1255,7 +1272,15 @@ export async function renderReaderView(container, app, bookId, queryParams) {
 
   selectionFab.addEventListener("click", () => {
     const text = selectionFab.dataset.selectedText || "";
-    if (text) handleSentenceTranslate({ text, sentenceIndex: 0 });
+    if (!text) return;
+    const isSingleWord = !text.includes(" ") && /^[A-Za-z\u00c0-\u024f'-]{2,24}$/.test(text);
+    if (isSingleWord) {
+      const rect = selectionFab.getBoundingClientRect();
+      hideSelectionFab();
+      handleWordClick({ word: text, contextSentence: text, sentenceIndex: 0, anchorRect: rect });
+    } else {
+      handleSentenceTranslate({ text, sentenceIndex: 0 });
+    }
   });
 
   // 工具栏与播放条交互

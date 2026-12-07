@@ -70,12 +70,40 @@ def extract_pdf_page_layout(pdf_path: Path, page_number: int) -> dict[str, Any]:
             )
 
         raw_words = page.get_text("words")
-        words_out: list[dict[str, Any]] = []
-        for w in raw_words:
-            x0, y0, x1, y1, text, block_no, line_no, word_no = w
+        # 先按块/行/横向坐标排序，合并因 PDF 字距异常被拆成单个字母的相邻碎片
+        sorted_words = sorted(raw_words, key=lambda w: (int(w[5]), int(w[6]), float(w[0])))
+        merged_words: list[list[Any]] = []
+        for w in sorted_words:
+            x0, y0, x1, y1, text, block_no, line_no, _word_no = w
             clean_text = str(text).strip()
             if not clean_text:
                 continue
+            if merged_words:
+                prev = merged_words[-1]
+                same_line = (
+                    prev[5] == int(block_no)
+                    and prev[6] == int(line_no)
+                    and abs((y0 + y1) / 2 - (prev[1] + prev[3]) / 2) <= max(y1 - y0, prev[3] - prev[1], 4.0) * 0.5
+                )
+                prev_char_w = max((prev[2] - prev[0]) / max(len(prev[4]), 1), (prev[3] - prev[1]) * 0.35, 2.0)
+                gap = float(x0) - float(prev[2])
+                if (
+                    same_line
+                    and re.fullmatch(r"[A-Za-z0-9'-]+", prev[4])
+                    and re.fullmatch(r"[A-Za-z0-9'-]+", clean_text)
+                    and (len(prev[4]) <= 2 or len(clean_text) <= 2)
+                    and -prev_char_w * 0.6 <= gap <= prev_char_w * 0.32
+                ):
+                    prev[0] = min(prev[0], float(x0))
+                    prev[1] = min(prev[1], float(y0))
+                    prev[2] = max(prev[2], float(x1))
+                    prev[3] = max(prev[3], float(y1))
+                    prev[4] = prev[4] + clean_text
+                    continue
+            merged_words.append([float(x0), float(y0), float(x1), float(y1), clean_text, int(block_no), int(line_no)])
+
+        words_out: list[dict[str, Any]] = []
+        for x0, y0, x1, y1, clean_text, block_no, _line_no in merged_words:
             words_out.append(
                 {
                     "text": clean_text,
@@ -83,8 +111,8 @@ def extract_pdf_page_layout(pdf_path: Path, page_number: int) -> dict[str, Any]:
                     "y0": round(y0 / height, 5),
                     "x1": round(x1 / width, 5),
                     "y1": round(y1 / height, 5),
-                    "block_no": int(block_no),
-                    "context": block_text_map.get(int(block_no), clean_text),
+                    "block_no": block_no,
+                    "context": block_text_map.get(block_no, clean_text),
                 }
             )
 
