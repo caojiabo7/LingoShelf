@@ -16,6 +16,7 @@ permissions:
 
 env:
   APP_VERSION: "1.1.0"
+  PYTHONUTF8: "1"
 
 jobs:
   # ==================== 1. Windows (.exe + .zip) ====================
@@ -160,6 +161,31 @@ jobs:
           fi
           echo "ks_path=$KS_PATH" >> "$GITHUB_OUTPUT"
 
+      - name: Configure Gradle Google Maven Central mirror (avoid 429)
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat << 'EOF' > ~/.gradle/init.d/maven-mirror.gradle
+          def mirrorUrl = "https://maven-central.storage-download.googleapis.com/maven2/"
+          def redirectRepos = { repos ->
+            repos.all { ArtifactRepository repo ->
+              if (repo instanceof MavenArtifactRepository) {
+                def u = repo.url.toString()
+                if (u.startsWith("https://repo.maven.apache.org/maven2") || u.startsWith("https://repo1.maven.org/maven2")) {
+                  repo.setUrl(mirrorUrl)
+                }
+              }
+            }
+          }
+          settingsEvaluated { settings ->
+            redirectRepos(settings.pluginManagement.repositories)
+            redirectRepos(settings.dependencyResolutionManagement.repositories)
+          }
+          allprojects {
+            buildscript { redirectRepos(repositories) }
+            redirectRepos(repositories)
+          }
+          EOF
+
       - name: Build Signed Release APK
         working-directory: mobile/android
         env:
@@ -169,7 +195,7 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ steps.signing.outputs.key_pass }}
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon
+          ./gradlew assembleRelease --no-daemon --max-workers=2
 
       - name: Stage APK artifact
         run: |
