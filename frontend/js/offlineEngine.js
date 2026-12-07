@@ -484,9 +484,22 @@ async function parseEpubFile(file) {
   return { title, author, description, chapters, word_count: totalWords };
 }
 
+function visualWeight(str) {
+  let sum = 0;
+  for (const ch of str) {
+    if (/[iltfjI1.,;:'"|!()[\]]/.test(ch)) sum += 0.55;
+    else if (/\s/.test(ch)) sum += 0.5;
+    else if (/[mwMW@]/.test(ch)) sum += 1.45;
+    else if (/[\u4e00-\u9fff\u3000-\u30ff]/.test(ch)) sum += 1.8;
+    else sum += 1.0;
+  }
+  return Math.max(sum, 0.5);
+}
+
 /**
- * 将 PDF.js 返回的碎片化 textContent.items 按行排序并根据字距精确合并为完整单词与自然行。
- * 解决部分 PDF 将一个英文单词拆成多个单字母 glyph run 导致只能选到单个字母的问题。
+ * 将 PDF.js 返回的碎片化 textContent.items 按行排序并根据真实字距精确合并为完整单词与自然行。
+ * 严格遵循 PDF.js 的 item.width 真实宽度（绝不强行撑大导致整行漂移与断词），
+ * 并在单字符/OCR 碎片切分时自动合并如 "Geogr"+"aphy" -> "Geography"、"sout"+"h," -> "south,"。
  */
 function reconstructPdfLinesAndWords(tcItems, viewport, pdfjs) {
   const rawRuns = [];
@@ -495,27 +508,29 @@ function reconstructPdfLinesAndWords(tcItems, viewport, pdfjs) {
 
   for (const item of tcItems || []) {
     const rawStr = String(item.str || "");
-    if (!rawStr) continue;
-    if (!item.transform) continue;
+    if (!rawStr || !item.transform) continue;
 
     let x0, y0, x1, y1, fontH;
     if (viewport && pdfjs) {
       const tx = pdfjs.Util.transform(viewport.transform, item.transform);
       const x = tx[4];
       const y = tx[5];
-      fontH = Math.max(Math.hypot(tx[2], tx[3]), 8);
+      fontH = Math.max(Math.hypot(tx[2], tx[3]), 6);
       const scale = viewport.scale || 1;
-      const w = Math.max((item.width || 0) * scale, rawStr.trim().length * fontH * 0.45);
+      // 优先严格使用 PDF.js 给出的真实 item.width * scale，仅在缺失/为 0 时回退估算，绝不用 Math.max 强行撑宽
+      const hasRealWidth = typeof item.width === "number" && item.width > 0.01;
+      const w = hasRealWidth ? item.width * scale : visualWeight(rawStr) * fontH * 0.48;
       x0 = Math.max(0, x / vpW);
-      y0 = Math.max(0, (y - fontH) / vpH);
+      y0 = Math.max(0, (y - fontH * 0.92) / vpH);
       x1 = Math.min(1, (x + w) / vpW);
-      y1 = Math.min(1, y / vpH);
+      y1 = Math.min(1, (y + fontH * 0.14) / vpH);
     } else {
       // 仅提取流式正文时使用 PDF 原生坐标系（y 向上，取反以便从上到下排序）
       const x = item.transform[4] || 0;
       const y = -(item.transform[5] || 0);
-      fontH = Math.max(Math.hypot(item.transform[2] || 0, item.transform[3] || 0), 8);
-      const w = Math.max(item.width || 0, rawStr.trim().length * fontH * 0.45);
+      fontH = Math.max(Math.hypot(item.transform[2] || 0, item.transform[3] || 0), 6);
+      const hasRealWidth = typeof item.width === "number" && item.width > 0.01;
+      const w = hasRealWidth ? item.width : visualWeight(rawStr) * fontH * 0.48;
       x0 = x;
       y0 = y - fontH;
       x1 = x + w;
@@ -562,24 +577,25 @@ function reconstructPdfLinesAndWords(tcItems, viewport, pdfjs) {
   lineClusters.forEach((cl, lineIdx) => {
     cl.runs.sort((a, b) => a.x0 - b.x0);
 
-    // 先把同一行内相邻字距极小的字符/碎片合并成完整词段
+    // 先把同一行内相邻字距极小的字符/OCR碎片（如 "Geogr"+"aphy", "sout"+"h,"）合并成完整单词
     const mergedTokens = [];
     for (const run of cl.runs) {
       const raw = run.str;
       if (!raw.trim()) {
-        // 显式空格 run：标记下一个 token 必须断开
         if (mergedTokens.length > 0) mergedTokens[mergedTokens.length - 1].forceBreakAfter = true;
         continue;
       }
-      // 如果单个 run 自身包含多个空格分隔的词，按比例拆分其水平坐标
+      // 使用视觉字符权重按比例拆分含空格的 run，避免窄字母偏移
       const pieces = raw.split(/(\s+)/);
-      const totalLen = Math.max(1, raw.length);
+      const weights = pieces.map((p) => (p ? visualWeight(p) : 0));
+      const totalW = Math.max(0.5, weights.reduce((a, b) => a + b, 0));
       let cursor = run.x0;
       const runWidth = Math.max(run.x1 - run.x0, 1e-5);
 
-      for (const piece of pieces) {
+      for (let pi = 0; pi < pieces.length; pi++) {
+        const piece = pieces[pi];
         if (!piece) continue;
-        const pw = runWidth * (piece.length / totalLen);
+        const pw = runWidth * (weights[pi] / totalW);
         const px0 = cursor;
         const px1 = cursor + pw;
         cursor = px1;
@@ -590,20 +606,22 @@ function reconstructPdfLinesAndWords(tcItems, viewport, pdfjs) {
         }
 
         const prev = mergedTokens[mergedTokens.length - 1];
-        const avgCharW = Math.max(
-          prev ? (prev.x1 - prev.x0) / Math.max(1, prev.text.length) : 0,
-          pw / Math.max(1, piece.length),
-          run.h * 0.35
-        );
+        const prevCharW = prev ? (prev.x1 - prev.x0) / Math.max(1, prev.text.length) : 0;
+        const curCharW = pw / Math.max(1, piece.length);
+        const avgCharW = Math.max(prevCharW, curCharW, run.h * 0.3);
         const gap = prev ? px0 - prev.x1 : Infinity;
-        // 判定是否属于同一个单词的拆分字母：未遇显式空格且水平间距远小于正常词间空格
-        const bothAlpha = prev && /^[A-Za-z0-9'-]+$/.test(prev.text) && /^[A-Za-z0-9'-]+$/.test(piece);
-        const maxJoinRatio = bothAlpha && (prev.text.length <= 2 || piece.length <= 2) ? 0.45 : 0.32;
+
+        // 判定相邻碎片是否属于同一个词：
+        // - 既支持字母与字母相邻（"Geogr" + "aphy"），也支持字母与紧跟标点（"sout" + "h,"）
+        // - 允许 OCR 微小重叠（下限放宽至 -1.5 倍字符宽）与微小字距（上限 0.42 倍字符宽）
+        const endsWordChar = prev && /[A-Za-z0-9\u00c0-\u024f'-]$/.test(prev.text);
+        const startsWordOrPunct = /^[A-Za-z0-9\u00c0-\u024f',.;:!?)-]/.test(piece);
+        const maxGap = endsWordChar && startsWordOrPunct ? avgCharW * 0.42 : avgCharW * 0.25;
         const shouldJoin =
           prev &&
           !prev.forceBreakAfter &&
-          gap <= avgCharW * maxJoinRatio &&
-          gap >= -avgCharW * 0.8;
+          gap <= maxGap &&
+          gap >= -avgCharW * 1.5;
 
         if (shouldJoin) {
           prev.text += piece;
@@ -904,7 +922,7 @@ export const offlineApi = {
     const isNative = Boolean(window.Capacitor?.isNativePlatform?.());
     return {
       app_name: "LingoShelf",
-      version: "1.1.1",
+      version: "1.1.2",
       offline_mode: true,
       is_native_app: isNative,
       can_shutdown: false,

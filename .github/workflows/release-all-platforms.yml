@@ -9,13 +9,13 @@ on:
       release_tag:
         description: "可选：手动发布时的版本号标签（例如 v1.1.0）"
         required: false
-        default: "v1.1.1"
+        default: "v1.1.2"
 
 permissions:
   contents: write
 
 env:
-  APP_VERSION: "1.1.1"
+  APP_VERSION: "1.1.2"
   PYTHONUTF8: "1"
 
 jobs:
@@ -300,16 +300,14 @@ jobs:
 
             | 适用设备 / 系统 | 对应安装包文件名 | 安装与运行说明 |
             | :--- | :--- | :--- |
-            | 💻 **Windows 电脑（标准安装，推荐）** | `LingoShelf-Windows-x64-Setup-1.1.1.exe` | 双击向导一键安装，自动建桌面图标与卸载项，免装 Python |
-            | 💻 **Windows 电脑（绿色免安装）** | `LingoShelf-Windows-x64-Portable-1.1.1.zip` | 解压到任意目录或 U 盘，双击 `LingoShelf.exe` 直接运行 |
-            | 🍎 **macOS 电脑（MacBook / iMac）** | `LingoShelf-macOS-1.1.1.dmg` | 双击挂载后将 `LingoShelf.app` 拖入 `Applications` 文件夹（首次打开如提示未知开发者，右键 → 打开即可） |
-            | 🐧 **Linux 电脑（Ubuntu / Arch 等 x64）** | `LingoShelf-Linux-x64-1.1.1.AppImage` | 执行 `chmod +x LingoShelf-Linux-x64-1.1.1.AppImage` 后双击运行 |
-            | 📱 **Android 手机 & 安卓平板（直接安装）** | `LingoShelf-Android-Phone-Tablet-1.1.1.apk` | **正式 Release 签名包**，手机下载后直接点击即可安装；**完全独立离线运行**（不依赖电脑），内置 31,313 词离线英汉词典、EPUB/PDF/MD/TXT 离线解析与 SM-2 闪卡 |
-            | 🍏 **iPhone & iPad（侧载安装包）** | `LingoShelf-iOS-iPadOS-Unsigned-1.1.1.ipa` | 需使用 AltStore / Sideloadly / 爱思助手免费自签名安装；**或免签名方案**：用 Safari 打开电脑端局域网地址点击「分享 ⬆️ → 添加到主屏幕」 |
+            | 💻 **Windows 电脑（标准安装，推荐）** | `LingoShelf-Windows-x64-Setup-1.1.2.exe` | 双击向导一键安装，自动建桌面图标与卸载项，免装 Python |
+            | 💻 **Windows 电脑（绿色免安装）** | `LingoShelf-Windows-x64-Portable-1.1.2.zip` | 解压到任意目录或 U 盘，双击 `LingoShelf.exe` 直接运行 |
+            | 🍎 **macOS 电脑（MacBook / iMac）** | `LingoShelf-macOS-1.1.2.dmg` | 双击挂载后将 `LingoShelf.app` 拖入 `Applications` 文件夹（首次打开如提示未知开发者，右键 → 打开即可） |
+            | 🐧 **Linux 电脑（Ubuntu / Arch 等 x64）** | `LingoShelf-Linux-x64-1.1.2.AppImage` | 执行 `chmod +x LingoShelf-Linux-x64-1.1.2.AppImage` 后双击运行 |
+            | 📱 **Android 手机 & 安卓平板（直接安装）** | `LingoShelf-Android-Phone-Tablet-1.1.2.apk` | **正式 Release 签名包**，手机下载后直接点击即可安装；**完全独立离线运行**（不依赖电脑），内置 31,313 词离线英汉词典、EPUB/PDF/MD/TXT 离线解析与 SM-2 闪卡 |
+            | 🍏 **iPhone & iPad（侧载安装包）** | `LingoShelf-iOS-iPadOS-Unsigned-1.1.2.ipa` | 需使用 AltStore / Sideloadly / 爱思助手免费自签名安装；**或免签名方案**：用 Safari 打开电脑端局域网地址点击「分享 ⬆️ → 添加到主屏幕」 |
 
             ---
 
-            ### ✨ 本版更新（v1.1.1）
-            - **📱 修复平板/手机 PDF 点词只能选到单字母的问题**：离线引擎与桌面后端均新增同行字距智能合词算法，彻底解决部分 PDF 底层拆分字母导致无法选中完整单词的问题。
-            - **👆 增强触屏整词吸附与中文分词点词**：支持平板触屏轻点/长按拖选自动吸附完整单词；内置原生 `Intl.Segmenter("zh-CN")` 中文自动分词，导入纯中文读物（如《中华文化概况》）也可直接点中文词查英文译法。
-            - **🔄 修复离线模式「双语对照」段落翻译兼容问题**。
+            ### ✨ 本版更新（v1.1.2）
+            - **🎯 彻底修复扫描/双层 OCR PDF 点词偏移与截断（如 `Geography` 只选到 `Geogr`、点 `territory` 弹出 `sout`）**：严格采用 PDF.js 真实 `item.width`（消除错误撑宽导致的整行右移），并用视觉字符权重分配词坐标 + 放宽 OCR 碎片合并容差。
