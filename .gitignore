@@ -19,3 +19,13 @@ release/
 Thumbs.db
 .vscode/
 .idea/
+
+# Mobile Capacitor build outputs & signing secrets
+mobile/node_modules/
+mobile/www/
+mobile/android/
+mobile/ios/
+*.keystore
+*.jks
+*.p12
+*.mobileprovision

@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.1.0"
 
 
 def find_iscc() -> Path | None:
@@ -101,7 +101,7 @@ def main() -> None:
         shutil.rmtree(portable_stage.parent, ignore_errors=True)
     shutil.copytree(dist_dir, portable_stage)
     (portable_stage / "portable.mode").write_text("portable\n", encoding="utf-8")
-    zip_base = release_dir / f"LingoShelf-Portable-{APP_VERSION}"
+    zip_base = release_dir / f"LingoShelf-Windows-x64-Portable-{APP_VERSION}"
     zip_path = shutil.make_archive(str(zip_base), "zip", root_dir=str(portable_stage.parent), base_dir="LingoShelf")
     print(f"[Build] 便携版已生成：{zip_path}")
 
@@ -111,7 +111,7 @@ def main() -> None:
     if iscc and iss_file.exists():
         print(f"[Build] 3/3 正在使用 Inno Setup ({iscc}) 编译标准 Windows 安装包...")
         subprocess.run([str(iscc), str(iss_file)], cwd=str(ROOT), check=True)
-        setup_exe = release_dir / f"LingoShelf-Setup-{APP_VERSION}.exe"
+        setup_exe = release_dir / f"LingoShelf-Windows-x64-Setup-{APP_VERSION}.exe"
         print(f"[Build] 标准安装包已生成：{setup_exe} ({setup_exe.stat().st_size / 1024 / 1024:.2f} MB)")
     else:
         print("[Build] 提示：未检测到 Inno Setup (ISCC.exe)，已跳过 Setup.exe 编译，仅生成便携版 ZIP。")

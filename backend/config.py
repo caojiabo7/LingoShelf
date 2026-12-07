@@ -37,6 +37,12 @@ def _resolve_default_data_dir() -> Path:
     if getattr(sys, "frozen", False):
         if (BASE_DIR / "portable.mode").exists():
             return (BASE_DIR / "data").resolve()
+        if sys.platform == "darwin":
+            return (Path.home() / "Library" / "Application Support" / "LingoShelf" / "data").resolve()
+        if sys.platform.startswith("linux"):
+            xdg = os.getenv("XDG_DATA_HOME", "").strip()
+            base = Path(xdg) if xdg else (Path.home() / ".local" / "share")
+            return (base / "LingoShelf" / "data").resolve()
         local_app_data = os.getenv("LOCALAPPDATA", "").strip()
         if local_app_data:
             return (Path(local_app_data) / "LingoShelf" / "data").resolve()
@@ -51,7 +57,7 @@ COVERS_DIR = DATA_DIR / "covers"
 PDF_CACHE_DIR = DATA_DIR / "pdf_cache"
 SECRET_KEY_FILE = DATA_DIR / ".secret_key"
 
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.1.0"
 HOST = os.getenv("LINGOSHELF_HOST", "127.0.0.1")
 PORT = int(os.getenv("LINGOSHELF_PORT", "8000"))
 

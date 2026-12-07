@@ -16,7 +16,7 @@ export async function renderPdfOriginalPage({
   container.innerHTML = `<div class="pdf-stage"><div class="empty-state">正在渲染第 ${pageNumber} 页高清原版 PDF...</div></div>`;
 
   const layout = await api.getPdfLayout(bookId, pageNumber);
-  const imgUrl = `/api/books/${bookId}/pdf/page/${pageNumber}/image`;
+  const imgUrl = layout.image_url || `/api/books/${bookId}/pdf/page/${pageNumber}/image`;
   const words = layout.words || [];
 
   const blocksHtml = (layout.blocks || [])

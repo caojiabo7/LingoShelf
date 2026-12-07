@@ -1,0 +1,13 @@
+{
+  "appId": "com.lingoshelf.app",
+  "appName": "LingoShelf",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https"
+  },
+  "plugins": {
+    "CapacitorHttp": {
+      "enabled": true
+    }
+  }
+}

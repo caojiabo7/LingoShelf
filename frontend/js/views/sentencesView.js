@@ -2,7 +2,7 @@
  * 重点例句库视图（检索、标签筛选、朗读、笔记编辑、原书溯源回跳、多格式导出）。
  */
 
-import { api, showToast } from "../api.js";
+import { api, isOfflineMode, showToast } from "../api.js";
 import { closeModal, escapeHtml, formatShortDate, openModal, speakText } from "../utils.js";
 
 export async function renderSentencesView(container, app) {
@@ -64,9 +64,22 @@ export async function renderSentencesView(container, app) {
       if (filter.book_id) qs.set("book_id", filter.book_id);
       return `/api/sentences/export?${qs.toString()}`;
     };
-    container.querySelector("#exp-sent-md").href = buildUrl("markdown");
-    container.querySelector("#exp-sent-anki").href = buildUrl("anki_csv");
-    container.querySelector("#exp-sent-json").href = buildUrl("json");
+    container.querySelector("#exp-sent-md").href = isOfflineMode() ? "#export-md" : buildUrl("markdown");
+    container.querySelector("#exp-sent-anki").href = isOfflineMode() ? "#export-anki" : buildUrl("anki_csv");
+    container.querySelector("#exp-sent-json").href = isOfflineMode() ? "#export-json" : buildUrl("json");
+  }
+
+  if (isOfflineMode()) {
+    const bindOfflineExp = (sel, fmt) => {
+      container.querySelector(sel)?.addEventListener("click", async (e) => {
+        e.preventDefault();
+        await api.exportSentences({ ...filter, fmt });
+        showToast("已导出到本地文件", "success");
+      });
+    };
+    bindOfflineExp("#exp-sent-md", "markdown");
+    bindOfflineExp("#exp-sent-anki", "anki_csv");
+    bindOfflineExp("#exp-sent-json", "json");
   }
 
   async function loadBookOptions() {

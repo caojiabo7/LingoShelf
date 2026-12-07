@@ -1318,17 +1318,23 @@ export async function renderReaderView(container, app, bookId, queryParams) {
     showToast(state.bilingualLayout === "split" ? "双语已切换为宽屏左右平行分栏" : "双语已切换为上下逐段对照", "info");
   });
 
-  function triggerBilingualExport(fmt, singleChapter = true) {
+  async function triggerBilingualExport(fmt, singleChapter = true) {
     moreDrop?.classList.add("hidden");
-    const chQuery = singleChapter ? `&chapter_index=${state.chapterIndex}` : "";
-    const url = `/api/books/${state.book.id}/export-bilingual?fmt=${fmt}&target_lang=${encodeURIComponent(app.targetLang)}${chQuery}`;
     showToast(
       singleChapter
         ? `正在生成当前章双语 ${fmt.toUpperCase()}，请稍候下载...`
         : `正在生成全书双语 ${fmt.toUpperCase()}（自动翻译前 80 段，更多段落建议先预缓存）...`,
       "info"
     );
-    window.location.href = url;
+    try {
+      await api.exportBilingualBook(state.book.id, {
+        fmt,
+        target_lang: app.targetLang,
+        chapter_index: singleChapter ? state.chapterIndex : null,
+      });
+    } catch (err) {
+      showToast(`导出失败：${err.message}`, "error");
+    }
   }
   container.querySelector("#btn-export-ch-epub")?.addEventListener("click", () => triggerBilingualExport("epub", true));
   container.querySelector("#btn-export-bi-epub")?.addEventListener("click", () => triggerBilingualExport("epub", false));

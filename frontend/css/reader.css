@@ -885,4 +885,14 @@
     opacity: 0.85;
     pointer-events: auto;
   }
+  .toolbar-dropdown {
+    position: fixed;
+    left: 12px;
+    right: 12px;
+    top: calc(var(--nav-height) + 64px);
+    min-width: 0;
+    width: auto;
+    max-width: none;
+    z-index: 120;
+  }
 }

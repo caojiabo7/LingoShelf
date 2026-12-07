@@ -2,7 +2,7 @@
  * LingoShelf 前端主应用：全局状态、鉴权弹窗、主题管理与 Hash 路由调度。
  */
 
-import { api, showToast } from "./api.js";
+import { api, isOfflineMode, showToast } from "./api.js";
 import { closeModal, escapeHtml, openModal } from "./utils.js";
 import { renderLibraryView } from "./views/libraryView.js";
 import { renderReaderView } from "./views/readerView.js";
@@ -73,6 +73,10 @@ const app = {
   renderUserArea() {
     const userArea = document.getElementById("user-area");
     if (!userArea) return;
+    if (isOfflineMode()) {
+      userArea.innerHTML = `<span class="badge badge-format">📱 离线独立版</span>`;
+      return;
+    }
     if (!this.user) {
       userArea.innerHTML = `
         <div style="display:flex;gap:6px;">
@@ -309,9 +313,12 @@ async function bootstrap() {
   // 恢复主题
   app.setTheme(localStorage.getItem("lingoshelf_theme") || "day");
 
-  // 注册 PWA Service Worker 并监听桌面/安卓一键安装事件
-  if ("serviceWorker" in navigator) {
+  // 注册 PWA Service Worker 并监听桌面/安卓一键安装事件（原生离线 App 跳过）
+  if (!isOfflineMode() && "serviceWorker" in navigator) {
     navigator.serviceWorker.register("/sw.js").catch(() => {});
+  }
+  if (isOfflineMode()) {
+    document.getElementById("btn-mobile-connect")?.classList.add("hidden");
   }
   let deferredInstallPrompt = null;
   const installBtn = document.getElementById("btn-pwa-install");

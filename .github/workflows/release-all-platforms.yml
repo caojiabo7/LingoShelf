@@ -1,0 +1,289 @@
+name: Build & Release All Platforms (Desktop + Mobile)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "可选：手动发布时的版本号标签（例如 v1.1.0）"
+        required: false
+        default: "v1.1.0"
+
+permissions:
+  contents: write
+
+env:
+  APP_VERSION: "1.1.0"
+
+jobs:
+  # ==================== 1. Windows (.exe + .zip) ====================
+  build-windows:
+    name: Build Windows (Setup.exe & Portable.zip)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies & run tests
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+          pytest -v
+
+      - name: Ensure Inno Setup 6 is installed
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+          }
+
+      - name: Build Windows Setup.exe & Portable.zip
+        run: python build_desktop.py
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-windows
+          path: |
+            release/LingoShelf-Windows-x64-Setup-*.exe
+            release/LingoShelf-Windows-x64-Portable-*.zip
+
+  # ==================== 2. macOS (.dmg) ====================
+  build-macos:
+    name: Build macOS (.dmg)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Build macOS .dmg
+        run: python build_macos.py
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-macos
+          path: release/LingoShelf-macOS-*.dmg
+
+  # ==================== 3. Linux (.AppImage) ====================
+  build-linux:
+    name: Build Linux (.AppImage)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies & appimagetool
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+          curl -fSL -o /tmp/appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x /tmp/appimagetool
+
+      - name: Build Linux .AppImage
+        env:
+          APPIMAGETOOL: /tmp/appimagetool
+        run: python build_linux.py
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-linux
+          path: release/LingoShelf-Linux-x64-*.AppImage
+
+  # ==================== 4. Android Phone & Tablet (Signed .apk) ====================
+  build-android:
+    name: Build Android Phone & Tablet (.apk)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Prepare Capacitor web bundle & Android project
+        working-directory: mobile
+        run: |
+          npm install --no-audit --no-fund
+          npm run prepare:www
+          npx cap add android
+          npm run config:android
+          npx cap sync android
+
+      - name: Prepare Android Release signing keystore
+        id: signing
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          KS_PATH="${{ runner.temp }}/lingoshelf-release.keystore"
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > "$KS_PATH"
+            echo "ks_pass=$KS_PASS" >> "$GITHUB_OUTPUT"
+            echo "key_alias=${KEY_ALIAS:-lingoshelf}" >> "$GITHUB_OUTPUT"
+            echo "key_pass=${KEY_PASS:-$KS_PASS}" >> "$GITHUB_OUTPUT"
+            echo "[Signing] 已加载仓库持久化 Android 签名证书"
+          else
+            RAND_PASS="$(openssl rand -hex 16)"
+            keytool -genkeypair -v -keystore "$KS_PATH" \
+              -alias lingoshelf -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$RAND_PASS" -keypass "$RAND_PASS" \
+              -dname "CN=LingoShelf, OU=Mobile, O=LingoShelf, L=Beijing, S=Beijing, C=CN"
+            echo "ks_pass=$RAND_PASS" >> "$GITHUB_OUTPUT"
+            echo "key_alias=lingoshelf" >> "$GITHUB_OUTPUT"
+            echo "key_pass=$RAND_PASS" >> "$GITHUB_OUTPUT"
+            echo "[Signing] 未配置持久化证书 Secret，已生成规范 Release 签名证书（建议后续配置 Secret 以支持跨版本覆盖升级）"
+          fi
+          echo "ks_path=$KS_PATH" >> "$GITHUB_OUTPUT"
+
+      - name: Build Signed Release APK
+        working-directory: mobile/android
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ steps.signing.outputs.ks_path }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ steps.signing.outputs.ks_pass }}
+          ANDROID_KEY_ALIAS: ${{ steps.signing.outputs.key_alias }}
+          ANDROID_KEY_PASSWORD: ${{ steps.signing.outputs.key_pass }}
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+
+      - name: Stage APK artifact
+        run: |
+          mkdir -p release
+          APK_SRC=$(find mobile/android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          if [ -z "$APK_SRC" ]; then
+            echo "未找到编译产出的 APK 文件"
+            exit 1
+          fi
+          cp "$APK_SRC" "release/LingoShelf-Android-Phone-Tablet-${APP_VERSION}.apk"
+          ls -lh "release/LingoShelf-Android-Phone-Tablet-${APP_VERSION}.apk"
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-android
+          path: release/LingoShelf-Android-Phone-Tablet-*.apk
+
+  # ==================== 5. iPhone & iPad (Unsigned Sideload .ipa) ====================
+  build-ios:
+    name: Build iOS & iPadOS (.ipa)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Prepare Capacitor web bundle & iOS project
+        working-directory: mobile
+        run: |
+          npm install --no-audit --no-fund
+          npm run prepare:www
+          npx cap add ios
+          npm run config:ios
+          npx cap sync ios
+
+      - name: Build unsigned iOS App & package .ipa
+        working-directory: mobile/ios/App
+        run: |
+          if [ -d "App.xcworkspace" ]; then
+            xcodebuild -workspace App.xcworkspace \
+              -scheme App \
+              -configuration Release \
+              -sdk iphoneos \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGN_IDENTITY="" \
+              SYMROOT="$PWD/build" \
+              build
+          else
+            xcodebuild -project App.xcodeproj \
+              -scheme App \
+              -configuration Release \
+              -sdk iphoneos \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGN_IDENTITY="" \
+              SYMROOT="$PWD/build" \
+              build
+          fi
+          mkdir -p Payload ../../../release
+          cp -R build/Release-iphoneos/App.app Payload/App.app
+          zip -qry "../../../release/LingoShelf-iOS-iPadOS-Unsigned-${APP_VERSION}.ipa" Payload
+          ls -lh "../../../release/LingoShelf-iOS-iPadOS-Unsigned-${APP_VERSION}.ipa"
+
+      - name: Upload iOS IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-ios
+          path: release/LingoShelf-iOS-iPadOS-Unsigned-*.ipa
+
+  # ==================== 6. Unified Multi-Platform GitHub Release ====================
+  publish-release:
+    name: Publish All-Platform GitHub Release
+    needs:
+      - build-windows
+      - build-macos
+      - build-linux
+      - build-android
+      - build-ios
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist_all
+          merge-multiple: true
+
+      - name: List all release files
+        run: ls -lh dist_all
+
+      - name: Create GitHub Release with Platform Matrix
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.release_tag }}
+          name: "LingoShelf ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.release_tag }} 全平台安装包（电脑 / 手机 / 平板）"
+          generate_release_notes: false
+          files: dist_all/*
+          body: |
+            ## 📦 各设备安装包选择对照表（请按你的设备下载对应文件）
+
+            | 适用设备 / 系统 | 对应安装包文件名 | 安装与运行说明 |
+            | :--- | :--- | :--- |
+            | 💻 **Windows 电脑（标准安装，推荐）** | `LingoShelf-Windows-x64-Setup-1.1.0.exe` | 双击向导一键安装，自动建桌面图标与卸载项，免装 Python |
+            | 💻 **Windows 电脑（绿色免安装）** | `LingoShelf-Windows-x64-Portable-1.1.0.zip` | 解压到任意目录或 U 盘，双击 `LingoShelf.exe` 直接运行 |
+            | 🍎 **macOS 电脑（MacBook / iMac）** | `LingoShelf-macOS-1.1.0.dmg` | 双击挂载后将 `LingoShelf.app` 拖入 `Applications` 文件夹（首次打开如提示未知开发者，右键 → 打开即可） |
+            | 🐧 **Linux 电脑（Ubuntu / Arch 等 x64）** | `LingoShelf-Linux-x64-1.1.0.AppImage` | 执行 `chmod +x LingoShelf-Linux-x64-1.1.0.AppImage` 后双击运行 |
+            | 📱 **Android 手机 & 安卓平板（直接安装）** | `LingoShelf-Android-Phone-Tablet-1.1.0.apk` | **正式 Release 签名包**，手机下载后直接点击即可安装；**完全独立离线运行**（不依赖电脑），内置 31,313 词离线英汉词典、EPUB/PDF/MD/TXT 离线解析与 SM-2 闪卡 |
+            | 🍏 **iPhone & iPad（侧载安装包）** | `LingoShelf-iOS-iPadOS-Unsigned-1.1.0.ipa` | 需使用 AltStore / Sideloadly / 爱思助手免费自签名安装；**或免签名方案**：用 Safari 打开电脑端局域网地址点击「分享 ⬆️ → 添加到主屏幕」 |
+
+            ---
+
+            ### ✨ 本版亮点（v1.1.0）
+            - **📱 手机 & 平板真正独立离线运行**：内置 31,313 词离线英汉词典（含中高考/四六级/考研/托福/雅思/GRE 考纲标注）、IndexedDB 本地书库、EPUB/PDF/Markdown/TXT 离线解析、SM-2 听音拼写闪卡与全量 JSON 数据备份导入导出，不连电脑、断网也能查词精读。
+            - **💻 全平台电脑原生安装包**：一次打包覆盖 Windows / macOS / Linux，无黑框静默后台、单实例防重复打开、支持在设置页一键「⏻ 退出软件」。
+            - **🤖 直连任意 OpenAI 兼容大模型**：支持 DeepSeek / OpenAI / Gemini / 本地 Ollama，手机原生通道无 CORS 限制。

@@ -2,7 +2,7 @@
  * 个人偏好、OpenAI 兼容大模型配置、修改密码与管理员书库管理视图。
  */
 
-import { api, showToast } from "../api.js";
+import { api, isOfflineMode, showToast } from "../api.js";
 import { escapeHtml } from "../utils.js";
 
 const LLM_PRESETS = [
@@ -30,6 +30,7 @@ export async function renderSettingsView(container, app) {
   const user = app.user;
   const languages = app.meta?.languages || [];
   const llm = user.llm_config || {};
+  const offline = isOfflineMode();
 
   container.innerHTML = `
     <div class="page-container">
@@ -37,11 +38,19 @@ export async function renderSettingsView(container, app) {
         <div>
           <h1>学习与引擎设置</h1>
           <span style="font-size:13px;color:var(--text-muted);">
-            当前账号：${escapeHtml(user.username)}（${user.role === "admin" ? "管理员" : "普通读者"}） · <span id="known-words-stat">已认识词统计加载中...</span>
+            ${
+              offline
+                ? `📱 独立离线模式（数据全部保存在本机，无需连接电脑） · <span id="known-words-stat">已认识词统计加载中...</span>`
+                : `当前账号：${escapeHtml(user.username)}（${user.role === "admin" ? "管理员" : "普通读者"}） · <span id="known-words-stat">已认识词统计加载中...</span>`
+            }
           </span>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button class="btn btn-sm btn-secondary" id="btn-settings-mobile-connect">📱 手机 / 平板扫码连接</button>
+          ${
+            offline
+              ? ""
+              : `<button class="btn btn-sm btn-secondary" id="btn-settings-mobile-connect">📱 手机 / 平板扫码连接</button>`
+          }
           ${
             app.meta?.can_shutdown
               ? `<button class="btn btn-sm btn-danger" id="btn-desktop-quit" title="彻底退出 LingoShelf 桌面后台进程">⏻ 退出软件</button>`
@@ -97,18 +106,36 @@ export async function renderSettingsView(container, app) {
         </section>
 
         <section class="card">
-          <h3 style="margin:0 0 12px;">账号安全与外观</h3>
-          <form id="pwd-form">
-            <div class="form-group">
-              <label>当前密码</label>
-              <input type="password" name="old_password" class="input" required />
-            </div>
-            <div class="form-group">
-              <label>新密码（至少 6 位）</label>
-              <input type="password" name="new_password" class="input" minlength="6" required />
-            </div>
-            <button type="submit" class="btn btn-secondary">修改密码</button>
-          </form>
+          ${
+            offline
+              ? `
+                <h3 style="margin:0 0 8px;">💾 离线数据备份与跨端迁移</h3>
+                <p style="margin:0 0 12px;font-size:13px;color:var(--text-muted);">
+                  手机/平板独立模式下，你的电子书、生词本、重点例句、专业术语和复习记录均保存在本机离线数据库中。你可以随时导出 JSON 备份用于换机或备份防丢。
+                </p>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                  <button type="button" class="btn btn-primary btn-sm" id="btn-export-backup">📤 导出全量 JSON 备份</button>
+                  <label class="btn btn-secondary btn-sm" style="cursor:pointer;">
+                    📥 从 JSON 备份恢复
+                    <input type="file" id="backup-json-input" accept=".json,application/json" class="hidden" />
+                  </label>
+                </div>
+              `
+              : `
+                <h3 style="margin:0 0 12px;">账号安全与外观</h3>
+                <form id="pwd-form">
+                  <div class="form-group">
+                    <label>当前密码</label>
+                    <input type="password" name="old_password" class="input" required />
+                  </div>
+                  <div class="form-group">
+                    <label>新密码（至少 6 位）</label>
+                    <input type="password" name="new_password" class="input" minlength="6" required />
+                  </div>
+                  <button type="submit" class="btn btn-secondary">修改密码</button>
+                </form>
+              `
+          }
 
           <hr style="border:none;border-top:1px solid var(--border-color);margin:20px 0;" />
 
@@ -127,7 +154,9 @@ export async function renderSettingsView(container, app) {
             <h4 style="margin:0 0 6px;">本地离线英汉词典（0ms 秒查 + 考纲标注）</h4>
             <p id="dict-status-text" style="margin:0 0 10px;font-size:13px;color:var(--text-muted);">正在检测本地词典状态...</p>
             ${
-              user.role === "admin"
+              offline
+                ? `<div style="font-size:12px;color:var(--text-muted);">已随 App 内置 31,313 词离线英汉核心词库，断网也可 0ms 查词与考纲预习。</div>`
+                : user.role === "admin"
                 ? `
                   <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
                     <button type="button" class="btn btn-sm btn-secondary" id="btn-download-ecdict">一键同步 ECDICT 核心词库</button>
@@ -158,7 +187,7 @@ export async function renderSettingsView(container, app) {
       </section>
 
       ${
-        user.role === "admin"
+        !offline && user.role === "admin"
           ? `
         <section class="card" style="margin-top:20px;">
           <h3 style="margin:0 0 12px;">管理员 · 公共书库管理</h3>
@@ -229,7 +258,7 @@ export async function renderSettingsView(container, app) {
     }
   });
 
-  container.querySelector("#pwd-form").addEventListener("submit", async (e) => {
+  container.querySelector("#pwd-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const form = e.currentTarget;
     const fd = new FormData(form);
@@ -242,6 +271,34 @@ export async function renderSettingsView(container, app) {
       showToast("密码修改成功", "success");
     } catch (err) {
       showToast(err.message, "error");
+    }
+  });
+
+  container.querySelector("#btn-export-backup")?.addEventListener("click", async () => {
+    try {
+      const res = await api.exportFullBackup();
+      showToast(`已导出全量备份（${res.books} 本书 · ${res.vocab} 生词 · ${res.sentences} 例句）`, "success");
+    } catch (err) {
+      showToast(`导出失败：${err.message}`, "error");
+    }
+  });
+
+  container.querySelector("#backup-json-input")?.addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!confirm("导入备份将覆盖当前设备的离线书库与生词记录，确定继续吗？")) {
+      e.target.value = "";
+      return;
+    }
+    try {
+      const text = await file.text();
+      const res = await api.importFullBackup(text);
+      showToast(`恢复成功：已导入 ${res.books} 本书、${res.vocab} 生词、${res.sentences} 例句`, "success");
+      app.refreshDueBadge();
+    } catch (err) {
+      showToast(`恢复失败：${err.message}`, "error");
+    } finally {
+      e.target.value = "";
     }
   });
 
@@ -376,7 +433,7 @@ export async function renderSettingsView(container, app) {
     }
   });
 
-  if (user.role === "admin") {
+  if (!offline && user.role === "admin") {
     await loadAdminBooksTable(container.querySelector("#admin-books-wrap"), app);
   }
 }

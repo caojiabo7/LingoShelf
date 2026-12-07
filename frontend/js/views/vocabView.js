@@ -2,7 +2,7 @@
  * 生词本管理视图（检索、标签筛选、发音、原书溯源回跳、笔记编辑、多格式导出）。
  */
 
-import { api, showToast } from "../api.js";
+import { api, isOfflineMode, showToast } from "../api.js";
 import { closeModal, escapeHtml, formatShortDate, openModal, speakText } from "../utils.js";
 
 export async function renderVocabView(container, app) {
@@ -68,9 +68,22 @@ export async function renderVocabView(container, app) {
       if (filter.book_id) qs.set("book_id", filter.book_id);
       return `/api/vocab/export?${qs.toString()}`;
     };
-    container.querySelector("#exp-vocab-anki").href = buildUrl("anki_csv");
-    container.querySelector("#exp-vocab-md").href = buildUrl("markdown");
-    container.querySelector("#exp-vocab-json").href = buildUrl("json");
+    container.querySelector("#exp-vocab-anki").href = isOfflineMode() ? "#export-anki" : buildUrl("anki_csv");
+    container.querySelector("#exp-vocab-md").href = isOfflineMode() ? "#export-md" : buildUrl("markdown");
+    container.querySelector("#exp-vocab-json").href = isOfflineMode() ? "#export-json" : buildUrl("json");
+  }
+
+  if (isOfflineMode()) {
+    const bindOfflineExp = (sel, fmt) => {
+      container.querySelector(sel)?.addEventListener("click", async (e) => {
+        e.preventDefault();
+        await api.exportVocab({ ...filter, fmt });
+        showToast("已导出到本地文件", "success");
+      });
+    };
+    bindOfflineExp("#exp-vocab-anki", "anki_csv");
+    bindOfflineExp("#exp-vocab-md", "markdown");
+    bindOfflineExp("#exp-vocab-json", "json");
   }
 
   async function loadBookOptions() {

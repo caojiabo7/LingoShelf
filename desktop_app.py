@@ -76,15 +76,30 @@ def wait_server_ready(url: str, timeout: float = 15.0) -> bool:
 
 
 def launch_app_window(url: str) -> None:
-    """优先以 Edge / Chrome 独立软件窗口模式打开（无浏览器地址栏），失败则回退默认浏览器。"""
-    candidates = [
-        shutil.which("msedge"),
-        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-        shutil.which("chrome"),
-        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-    ]
+    """跨平台优先以独立应用窗口模式打开（无浏览器地址栏），失败则回退系统默认浏览器。"""
+    if sys.platform == "darwin":
+        candidates = [
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        ]
+    elif sys.platform.startswith("linux"):
+        candidates = [
+            shutil.which("google-chrome"),
+            shutil.which("google-chrome-stable"),
+            shutil.which("chromium"),
+            shutil.which("chromium-browser"),
+            shutil.which("microsoft-edge"),
+        ]
+    else:
+        candidates = [
+            shutil.which("msedge"),
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+            shutil.which("chrome"),
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        ]
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     for exe in candidates:
         if exe and Path(exe).exists():

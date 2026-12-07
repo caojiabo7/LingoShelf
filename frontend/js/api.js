@@ -1,6 +1,18 @@
 /**
  * 统一后端 REST API 请求封装与全局 Toast 通知。
+ * 当运行在 Capacitor 手机/平板原生 App 或 ?offline=1 独立模式时，
+ * 自动无缝路由至 frontend/js/offlineEngine.js，实现 100% 离线运行。
  */
+
+import { offlineApi } from "./offlineEngine.js";
+
+export function isOfflineMode() {
+  if (typeof window === "undefined") return false;
+  if (window.Capacitor?.isNativePlatform?.()) return true;
+  if (window.location.protocol === "capacitor:" || window.location.protocol === "file:") return true;
+  const qs = new URLSearchParams(window.location.search || "");
+  return qs.get("offline") === "1";
+}
 
 export function showToast(message, type = "info") {
   const container = document.getElementById("toast-container");
@@ -52,7 +64,7 @@ export async function apiRequest(url, options = {}) {
   return data;
 }
 
-export const api = {
+const serverApi = {
   getMeta: () => apiRequest("/api/meta"),
   getMe: () => apiRequest("/api/auth/me"),
   login: (username, password) => apiRequest("/api/auth/login", { method: "POST", body: { username, password } }),
@@ -132,7 +144,6 @@ export const api = {
   },
   submitReview: (payload) => apiRequest("/api/review/submit", { method: "POST", body: payload }),
 
-  // 专业术语库 / 已知词 / 跨书语境索引 / 局域网连接
   listGlossary: (params = {}) => {
     const qs = new URLSearchParams();
     Object.entries(params).forEach(([k, v]) => {
@@ -149,4 +160,28 @@ export const api = {
   searchConcordance: (word) => apiRequest(`/api/concordance?word=${encodeURIComponent(word)}`),
   getNetworkInfo: () => apiRequest("/api/system/network-info"),
   shutdownDesktop: () => apiRequest("/api/system/shutdown", { method: "POST" }),
+
+  exportVocab: (params = {}) => {
+    const qs = new URLSearchParams(params);
+    window.location.href = `/api/vocab/export?${qs.toString()}`;
+  },
+  exportSentences: (params = {}) => {
+    const qs = new URLSearchParams(params);
+    window.location.href = `/api/sentences/export?${qs.toString()}`;
+  },
+  exportBilingualBook: (bookId, { fmt = "html", target_lang = "zh-CN", chapter_index = null } = {}) => {
+    const chQuery = chapter_index !== null && chapter_index !== undefined ? `&chapter_index=${chapter_index}` : "";
+    window.location.href = `/api/books/${bookId}/export-bilingual?fmt=${fmt}&target_lang=${encodeURIComponent(target_lang)}${chQuery}`;
+  },
+  exportFullBackup: () => offlineApi.exportFullBackup(),
+  importFullBackup: (jsonText) => offlineApi.importFullBackup(jsonText),
 };
+
+export const api = new Proxy(serverApi, {
+  get(target, prop) {
+    if (isOfflineMode() && prop in offlineApi) {
+      return offlineApi[prop].bind(offlineApi);
+    }
+    return target[prop];
+  },
+});

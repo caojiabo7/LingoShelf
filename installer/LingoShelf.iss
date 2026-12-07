@@ -1,7 +1,7 @@
 ; LingoShelf Windows 标准安装向导脚本（Inno Setup 6）
 
 #define MyAppName "LingoShelf"
-#define MyAppVersion "1.0.1"
+#define MyAppVersion "1.1.0"
 #define MyAppPublisher "LingoShelf"
 #define MyAppExeName "LingoShelf.exe"
 
@@ -17,7 +17,7 @@ DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 OutputDir=..\release
-OutputBaseFilename=LingoShelf-Setup-{#MyAppVersion}
+OutputBaseFilename=LingoShelf-Windows-x64-Setup-{#MyAppVersion}
 SetupIconFile=..\frontend\icons\icon.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 Compression=lzma2/ultra64
