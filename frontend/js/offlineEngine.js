@@ -484,6 +484,203 @@ async function parseEpubFile(file) {
   return { title, author, description, chapters, word_count: totalWords };
 }
 
+const VALID_2_LETTER_WORDS = new Set([
+  "in", "is", "it", "if", "of", "on", "to", "at", "by", "as", "an", "or",
+  "be", "we", "he", "me", "my", "no", "so", "up", "us", "do", "go", "am",
+  "pm", "ok", "oh", "hi", "ad", "id", "uk", "un", "tv", "pc", "ai", "vs",
+]);
+
+const EXTRA_KNOWN_WORDS = new Set([
+  "a", "i", "the", "and", "for", "are", "but", "not", "you", "all", "can",
+  "her", "was", "one", "our", "out", "its", "has", "had", "did", "his",
+  "china", "chinese", "beijing", "beiping", "shanghai", "taiwan", "asia",
+  "asian", "pacific", "russia", "canada", "india", "japan", "korea", "ming",
+  "qing", "han", "tang", "song", "yuan", "zhou", "shang", "xia", "prc", "cpc",
+  "cppcc", "bohai", "diaoyu", "nansha", "pamir", "heilongjiang", "wusulijiang",
+  "badaling", "mohe", "zengmu", "confucianism", "taoism", "daoism", "buddhism",
+  "kilometres", "kilometre", "centres", "centre", "honour", "colour", "colours",
+  "symbolises", "symbolise", "neighbouring", "neighbours", "neighbour",
+  "southernmost", "northernmost", "easternmost", "westernmost", "midpoint",
+]);
+
+const PROTECTED_STANDALONE_WORDS = new Set([
+  "a", "the", "an", "in", "on", "at", "to", "of", "for", "by", "as", "is",
+  "it", "its", "be", "or", "and", "but", "not", "from", "with", "that",
+  "this", "his", "her", "our", "all", "one", "two", "has", "had", "was",
+  "were", "are", "can", "may", "will", "into", "over", "under", "about",
+]);
+
+function stripEdgePunct(token) {
+  const m = String(token || "").match(/^([\"'“(（\[]*)(.*?)([.,;:!?\"'”’）)\]]*)$/);
+  return m ? [m[1], m[2], m[3]] : ["", String(token || ""), ""];
+}
+
+function isValidEnglishWordOcr(rawToken) {
+  const [, core] = stripEdgePunct(String(rawToken || "").trim());
+  if (!core) return false;
+  if (core.length === 1) return core === "a" || core === "A" || core === "I";
+
+  if (core.includes("-")) {
+    const parts = core.split("-").filter(Boolean);
+    if (parts.length >= 2 && parts.every((p) => isValidEnglishWordOcr(p))) return true;
+  }
+
+  let norm = core.replace(/’/g, "'");
+  if (norm.toLowerCase().endsWith("'s") && norm.length > 2) norm = norm.slice(0, -2);
+  else if (norm.endsWith("'") && norm.length > 2) norm = norm.slice(0, -1);
+
+  const lower = norm.toLowerCase();
+  if (lower.length === 2) return VALID_2_LETTER_WORDS.has(lower);
+  if (EXTRA_KNOWN_WORDS.has(lower)) return true;
+  if (dictMap && Object.prototype.hasOwnProperty.call(dictMap, lower)) return true;
+
+  const cands = [];
+  if (lower.length > 3) {
+    if (lower.endsWith("ies") && lower.length > 4) cands.push(lower.slice(0, -3) + "y");
+    if (lower.endsWith("ves") && lower.length > 4) cands.push(lower.slice(0, -3) + "f", lower.slice(0, -3) + "fe");
+    if (lower.endsWith("es")) cands.push(lower.slice(0, -2));
+    if (lower.endsWith("s") && !/(ss|us|is)$/.test(lower)) cands.push(lower.slice(0, -1));
+    if (lower.endsWith("ied") && lower.length > 4) cands.push(lower.slice(0, -3) + "y");
+    if (lower.endsWith("ed") && lower.length > 4) {
+      cands.push(lower.slice(0, -2), lower.slice(0, -1));
+      if (lower.length > 5 && lower[lower.length - 3] === lower[lower.length - 4]) cands.push(lower.slice(0, -3));
+    }
+    if (lower.endsWith("ing") && lower.length > 5) {
+      cands.push(lower.slice(0, -3), lower.slice(0, -3) + "e");
+      if (lower.length > 6 && lower[lower.length - 4] === lower[lower.length - 5]) cands.push(lower.slice(0, -4));
+    }
+    if (lower.endsWith("ly") && lower.length > 4) {
+      cands.push(lower.slice(0, -2));
+      if (lower.endsWith("ily")) cands.push(lower.slice(0, -3) + "y");
+    }
+    if (lower.endsWith("er") && lower.length > 4) {
+      cands.push(lower.slice(0, -2), lower.slice(0, -1));
+      if (lower.length > 5 && lower[lower.length - 3] === lower[lower.length - 4]) cands.push(lower.slice(0, -3));
+    }
+    if (lower.endsWith("est") && lower.length > 5) {
+      cands.push(lower.slice(0, -3), lower.slice(0, -2));
+      if (lower.length > 6 && lower[lower.length - 4] === lower[lower.length - 5]) cands.push(lower.slice(0, -4));
+    }
+  }
+
+  const ukVariants = [];
+  for (const base of [lower, ...cands]) {
+    if (base.endsWith("ise")) ukVariants.push(base.slice(0, -3) + "ize");
+    else if (base.endsWith("our") && base.length > 4) ukVariants.push(base.slice(0, -3) + "or");
+    else if (base.endsWith("re") && base.length > 4) ukVariants.push(base.slice(0, -2) + "er");
+  }
+
+  for (const c of [...cands, ...ukVariants]) {
+    if (c.length >= 3 && (EXTRA_KNOWN_WORDS.has(c) || (dictMap && Object.prototype.hasOwnProperty.call(dictMap, c)))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function canJoinOcrSeq(segTexts, nextAfterFirstValid, ruleMode = "dict") {
+  if (segTexts.length < 2) return false;
+  for (let i = 0; i < segTexts.length - 1; i++) {
+    if (/[.,;:!?)\]）”。！？；：]$/.test(segTexts[i])) return false;
+  }
+  for (let i = 1; i < segTexts.length; i++) {
+    if (/^["'(（\[]/.test(segTexts[i])) return false;
+  }
+  const lastSeg = segTexts[segTexts.length - 1];
+  const pIdx = lastSeg.indexOf("(");
+  const lastCheck = pIdx > 0 ? lastSeg.slice(0, pIdx) : lastSeg;
+  const checkSegs = [...segTexts.slice(0, -1), lastCheck];
+
+  const [, core0] = stripEdgePunct(checkSegs[0]);
+  const [, joinedCore] = stripEdgePunct(checkSegs.join(""));
+  if (!joinedCore || !/^[A-Za-z][A-Za-z'’-]*$/.test(joinedCore)) return false;
+
+  for (let i = 1; i < checkSegs.length; i++) {
+    if (checkSegs[i] && /^[A-Z]/.test(checkSegs[i])) return false;
+  }
+
+  const eachValid = checkSegs.map((t) => isValidEnglishWordOcr(t));
+  if (eachValid.every(Boolean)) return false;
+  if (PROTECTED_STANDALONE_WORDS.has(core0.toLowerCase()) && nextAfterFirstValid) return false;
+
+  if (ruleMode === "dict") return isValidEnglishWordOcr(joinedCore);
+
+  if (eachValid[eachValid.length - 1]) return false;
+  const allPrevEndIL = checkSegs
+    .slice(0, -1)
+    .every((t, idx) => /[il]$/.test(t) && !eachValid[idx]);
+  if (allPrevEndIL && joinedCore.length >= 4 && checkSegs.some((t) => stripEdgePunct(t)[1].length >= 2)) {
+    return true;
+  }
+  return false;
+}
+
+function repairOcrWordTokens(tokens) {
+  const n = tokens.length;
+  if (n <= 1) return tokens;
+  const out = [];
+  let i = 0;
+  while (i < n) {
+    let matchedK = 1;
+    const maxK = Math.min(6, n - i);
+
+    let nextCanMerge = false;
+    if (i + 2 <= n) {
+      for (let nk = Math.min(5, n - (i + 1)); nk >= 2; nk--) {
+        const subTexts = tokens.slice(i + 1, i + 1 + nk).map((t) => t.text);
+        if (canJoinOcrSeq(subTexts, false, "dict")) {
+          nextCanMerge = true;
+          break;
+        }
+      }
+    }
+
+    for (const mode of ["dict", "il_fallback"]) {
+      for (let k = maxK; k >= 2; k--) {
+        const win = tokens.slice(i, i + k);
+        let geoOk = true;
+        for (let j = 0; j < k - 1; j++) {
+          const a = win[j];
+          const b = win[j + 1];
+          const lineH = Math.max(a.y1 - a.y0, b.y1 - b.y0, 0.008);
+          const avgCw = Math.max(
+            (a.x1 - a.x0) / Math.max(1, a.text.length),
+            (b.x1 - b.x0) / Math.max(1, b.text.length),
+            lineH * 0.3
+          );
+          const gap = b.x0 - a.x1;
+          if (gap > Math.max(avgCw * 1.8, lineH * 0.65) || gap < -avgCw * 1.5) {
+            geoOk = false;
+            break;
+          }
+        }
+        if (!geoOk) continue;
+        if (canJoinOcrSeq(win.map((w) => w.text), nextCanMerge, mode)) {
+          matchedK = k;
+          break;
+        }
+      }
+      if (matchedK > 1) break;
+    }
+
+    if (matchedK > 1) {
+      const win = tokens.slice(i, i + matchedK);
+      out.push({
+        text: win.map((w) => w.text).join(""),
+        x0: Math.min(...win.map((w) => w.x0)),
+        y0: Math.min(...win.map((w) => w.y0)),
+        x1: Math.max(...win.map((w) => w.x1)),
+        y1: Math.max(...win.map((w) => w.y1)),
+      });
+      i += matchedK;
+    } else {
+      out.push(tokens[i]);
+      i += 1;
+    }
+  }
+  return out;
+}
+
 function visualWeight(str) {
   let sum = 0;
   for (const ch of str) {
@@ -644,14 +841,23 @@ function reconstructPdfLinesAndWords(tcItems, viewport, pdfjs) {
 
     if (mergedTokens.length === 0) return;
 
-    const lineText = mergedTokens.map((t) => t.text).join(" ").replace(/\s+/g, " ").trim();
-    const lx0 = Math.min(...mergedTokens.map((t) => t.x0));
-    const ly0 = Math.min(...mergedTokens.map((t) => t.y0));
-    const lx1 = Math.max(...mergedTokens.map((t) => t.x1));
-    const ly1 = Math.max(...mergedTokens.map((t) => t.y1));
+    // 关键：调用 31k 离线词典驱动的 OCR 多段断词合并引擎（解决 Chi+nese / Pol+i+ti+cal / terri+tory / Bei+j+i+ng）
+    const repairedTokens = repairOcrWordTokens(mergedTokens);
+
+    const lineText = repairedTokens
+      .map((t) => t.text)
+      .join(" ")
+      .replace(/(\d)\.\s+(\d)/g, "$1.$2")
+      .replace(/\s+([,.;:!?])/g, "$1")
+      .replace(/\s+/g, " ")
+      .trim();
+    const lx0 = Math.min(...repairedTokens.map((t) => t.x0));
+    const ly0 = Math.min(...repairedTokens.map((t) => t.y0));
+    const lx1 = Math.max(...repairedTokens.map((t) => t.x1));
+    const ly1 = Math.max(...repairedTokens.map((t) => t.y1));
 
     lines.push({ text: lineText, x0: lx0, y0: ly0, x1: lx1, y1: ly1, h: ly1 - ly0 });
-    for (const tk of mergedTokens) {
+    for (const tk of repairedTokens) {
       words.push({
         text: tk.text,
         x0: tk.x0,
@@ -686,6 +892,7 @@ function reconstructPdfLinesAndWords(tcItems, viewport, pdfjs) {
 }
 
 async function parsePdfFile(file) {
+  await ensureDictLoaded();
   const pdfjs = await loadPdfJs();
   const buf = await file.arrayBuffer();
   const copyForStore = buf.slice(0);
@@ -922,7 +1129,7 @@ export const offlineApi = {
     const isNative = Boolean(window.Capacitor?.isNativePlatform?.());
     return {
       app_name: "LingoShelf",
-      version: "1.1.2",
+      version: "1.1.3",
       offline_mode: true,
       is_native_app: isNative,
       can_shutdown: false,
@@ -1180,6 +1387,7 @@ export const offlineApi = {
 
   async getPdfLayout(bookId, pageNumber) {
     await ensureInitialized();
+    await ensureDictLoaded();
     const bid = Number(bookId);
     const fileRow = await idbGet("book_files", bid);
     if (!fileRow?.buffer) throw new Error("未找到本地 PDF 原始文件");
@@ -1274,6 +1482,35 @@ export const offlineApi = {
       if (ch.book_id === bid) await idbDelete("chapters", ch.id);
     }
     return { ok: true };
+  },
+
+  async reparseBook(bookId) {
+    await ensureInitialized();
+    await ensureDictLoaded();
+    const bid = Number(bookId);
+    const book = await idbGet("books", bid);
+    if (!book) throw new Error("未找到该电子书");
+    if (book.format !== "pdf") {
+      return { ok: true, book_id: bid, total_chapters: book.total_chapters, word_count: book.word_count };
+    }
+    const fileRow = await idbGet("book_files", bid);
+    if (!fileRow?.buffer) throw new Error("未找到该 PDF 原始文件，请重新导入");
+    const fakeFile = {
+      name: `${book.title}.pdf`,
+      arrayBuffer: async () => fileRow.buffer.slice(0),
+    };
+    const parsed = await parsePdfFile(fakeFile);
+    const allChapters = await idbGetAll("chapters");
+    for (const ch of allChapters) {
+      if (ch.book_id === bid) await idbDelete("chapters", ch.id);
+    }
+    for (const ch of parsed.chapters) {
+      await idbAdd("chapters", { book_id: bid, ...ch });
+    }
+    book.total_chapters = parsed.chapters.length;
+    book.word_count = parsed.word_count;
+    await idbPut("books", book);
+    return { ok: true, book_id: bid, total_chapters: parsed.chapters.length, word_count: parsed.word_count };
   },
 
   async lookupWord(payload) {

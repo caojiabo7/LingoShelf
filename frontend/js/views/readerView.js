@@ -145,6 +145,11 @@ export async function renderReaderView(container, app, bookId, queryParams) {
                   ? `<button type="button" class="dropdown-menu-btn" id="btn-pretranslate"><span>⚡ 预缓存本章译文</span></button>`
                   : ""
               }
+              ${
+                isPdf && app.user
+                  ? `<button type="button" class="dropdown-menu-btn" id="btn-reparse-pdf"><span>🔧 修复 OCR 断词并刷新正文</span></button>`
+                  : ""
+              }
               <button type="button" class="dropdown-menu-btn" id="btn-toggle-inspector">
                 <span>📝 打开精读笔记侧栏</span>
               </button>
@@ -1468,6 +1473,23 @@ export async function renderReaderView(container, app, bookId, queryParams) {
     } finally {
       btn.disabled = false;
       btn.textContent = "⚡ 预缓存本章";
+    }
+  });
+
+  // PDF 原地重新解析（一键修复老 PDF 的 OCR 断词，保留原有进度与生词）
+  container.querySelector("#btn-reparse-pdf")?.addEventListener("click", async (e) => {
+    moreDrop?.classList.add("hidden");
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    showToast("正在基于 31k 离线词典重新解析整本 PDF 并修复 OCR 断词，请稍候...", "info");
+    try {
+      const res = await api.reparseBook(state.book.id);
+      showToast(`修复完成！已更新全书 ${res.total_chapters} 页流式正文（约 ${res.word_count} 词）`, "success");
+      await loadChapter(state.chapterIndex);
+    } catch (err) {
+      showToast(`修复失败：${err.message}`, "error");
+    } finally {
+      btn.disabled = false;
     }
   });
 

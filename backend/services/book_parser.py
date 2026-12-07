@@ -595,11 +595,13 @@ def parse_pdf(file_path: Path, default_title: str) -> ParsedBook:
                 raw_block = str(block[4]).strip()
                 if not raw_block:
                     continue
-                # 合并连字符断词与块内软换行
+                # 合并连字符断词、块内软换行并自动修复扫描双层 PDF 的 OCR 断词
                 raw_block = re.sub(r"-\s*\n\s*", "", raw_block)
                 merged = normalize_whitespace(raw_block.replace("\n", " "))
                 if not merged:
                     continue
+                from backend.services.ocr_repair import repair_ocr_line_text
+                merged = repair_ocr_line_text(merged)
                 # 简单启发式识别短标题
                 is_heading = len(merged) <= 85 and not merged.endswith((".", "。", ",", ";")) and len(items) == 0
                 items.append(("heading" if is_heading else "paragraph", merged))

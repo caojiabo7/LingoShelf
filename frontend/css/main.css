@@ -58,6 +58,8 @@ button, input, select, textarea {
   font-weight: 700;
   font-size: 18px;
   letter-spacing: -0.02em;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .brand-logo {
@@ -69,6 +71,7 @@ button, input, select, textarea {
   border-radius: 9px;
   background: var(--primary);
   color: #fff;
+  flex-shrink: 0;
 }
 
 .brand-tag {
@@ -78,12 +81,15 @@ button, input, select, textarea {
   border-radius: 999px;
   background: var(--primary-soft);
   color: var(--primary);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .nav-links {
   display: flex;
   align-items: center;
   gap: 4px;
+  flex-shrink: 0;
 }
 
 .nav-link {
@@ -96,6 +102,8 @@ button, input, select, textarea {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .nav-link:hover {
@@ -127,6 +135,21 @@ button, input, select, textarea {
   display: flex;
   align-items: center;
   gap: 10px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+@media (max-width: 1180px) {
+  .brand-tag {
+    display: none;
+  }
+  .nav-link {
+    padding: 6px 9px;
+    font-size: 13px;
+  }
+  .nav-actions {
+    gap: 6px;
+  }
 }
 
 .lang-select {

@@ -10,12 +10,12 @@
 
 | 适用设备 / 操作系统 | 安装包文件名 | 安装与运行方式 |
 | :--- | :--- | :--- |
-| 💻 **Windows 电脑（标准安装，推荐）** | `LingoShelf-Windows-x64-Setup-1.1.2.exe` | 双击向导一键安装，自动建桌面图标与开始菜单，支持控制面板卸载 |
-| 💻 **Windows 电脑（绿色便携版）** | `LingoShelf-Windows-x64-Portable-1.1.2.zip` | 解压到任意文件夹或 U 盘，双击 `LingoShelf.exe` 直接运行 |
-| 🍎 **macOS 电脑（MacBook / iMac）** | `LingoShelf-macOS-1.1.2.dmg` | 双击打开，将 `LingoShelf.app` 拖入 `Applications`（首次打开右键 → 打开） |
-| 🐧 **Linux 电脑（x86_64 通用）** | `LingoShelf-Linux-x64-1.1.2.AppImage` | `chmod +x LingoShelf-Linux-x64-1.1.2.AppImage` 后双击运行 |
-| 📱 **Android 手机 & 安卓平板（直接安装）** | `LingoShelf-Android-Phone-Tablet-1.1.2.apk` | **正式签名包，下载后直接点击安装**；**完全独立离线运行**（不依赖电脑开机），内置 31k 词库 + EPUB/PDF 解析 + JSON 备份迁移 |
-| 🍏 **iPhone & iPad（侧载安装包）** | `LingoShelf-iOS-iPadOS-Unsigned-1.1.2.ipa` | 通过 AltStore / Sideloadly / 爱思助手免费自签名安装；**或免签名方式**：连接电脑局域网地址，用 Safari 点「分享 → 添加到主屏幕」 |
+| 💻 **Windows 电脑（标准安装，推荐）** | `LingoShelf-Windows-x64-Setup-1.1.3.exe` | 双击向导一键安装，自动建桌面图标与开始菜单，支持控制面板卸载 |
+| 💻 **Windows 电脑（绿色便携版）** | `LingoShelf-Windows-x64-Portable-1.1.3.zip` | 解压到任意文件夹或 U 盘，双击 `LingoShelf.exe` 直接运行 |
+| 🍎 **macOS 电脑（MacBook / iMac）** | `LingoShelf-macOS-1.1.3.dmg` | 双击打开，将 `LingoShelf.app` 拖入 `Applications`（首次打开右键 → 打开） |
+| 🐧 **Linux 电脑（x86_64 通用）** | `LingoShelf-Linux-x64-1.1.3.AppImage` | `chmod +x LingoShelf-Linux-x64-1.1.3.AppImage` 后双击运行 |
+| 📱 **Android 手机 & 安卓平板（直接安装）** | `LingoShelf-Android-Phone-Tablet-1.1.3.apk` | **正式签名包，下载后直接点击安装**；**完全独立离线运行**（不依赖电脑开机），内置 31k 词库 + EPUB/PDF 解析 + JSON 备份迁移 |
+| 🍏 **iPhone & iPad（侧载安装包）** | `LingoShelf-iOS-iPadOS-Unsigned-1.1.3.ipa` | 通过 AltStore / Sideloadly / 爱思助手免费自签名安装；**或免签名方式**：连接电脑局域网地址，用 Safari 点「分享 → 添加到主屏幕」 |
 
 > **提示**：电脑端软件右上角还保留了「📱 手机连接」二维码功能，适合手机与电脑在同一 Wi-Fi 下实时共享同一份书库数据；若希望手机脱离电脑随时随地离线学习，直接安装上方的 **Android `.apk`** 或 **iOS `.ipa`** 即可，并可通过「设置 → 导出/恢复全量 JSON 备份」自由迁移数据。
 

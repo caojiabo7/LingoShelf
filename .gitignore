@@ -29,3 +29,7 @@ mobile/ios/
 *.jks
 *.p12
 *.mobileprovision
+
+# Personal ebooks placed in workspace root
+/*.pdf
+/*.epub

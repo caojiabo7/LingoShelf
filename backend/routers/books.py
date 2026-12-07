@@ -878,3 +878,49 @@ def get_chapter_vocab_preview(
         "total_scanned": len(occ_map),
         "items": [item for _, item in scored_items[:limit]],
     }
+
+
+@router.post("/books/{book_id}/reparse")
+def reparse_book(book_id: int, user: dict = Depends(require_user)) -> dict:
+    """原地重新解析已导入的电子书（主要用于修复老 PDF 的 OCR 断词，保留原有进度与生词关联）。"""
+    with get_db() as conn:
+        book = conn.execute("SELECT * FROM books WHERE id = ?", (book_id,)).fetchone()
+        if not book:
+            raise HTTPException(status_code=404, detail="书籍不存在")
+        if user["role"] != "admin" and book["owner_id"] != user["id"]:
+            raise HTTPException(status_code=403, detail="无权重新解析该书籍")
+        file_path_str = (book["file_path"] or "").strip()
+        if not file_path_str:
+            raise HTTPException(status_code=400, detail="该书籍无原始文件，无法重新解析")
+        stored_path = config.UPLOADS_DIR / Path(file_path_str).name
+        if not stored_path.exists():
+            stored_path = Path(file_path_str)
+        if not stored_path.exists():
+            raise HTTPException(status_code=404, detail="未找到原始电子书文件，请重新上传")
+
+    try:
+        parsed = parse_book_file(stored_path, f"{book['title']}.{book['format']}")
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=f"重新解析失败：{exc}") from exc
+
+    with get_db() as conn:
+        conn.execute("DELETE FROM chapters WHERE book_id = ?", (book_id,))
+        for chap in parsed.chapters:
+            conn.execute(
+                """
+                INSERT INTO chapters (book_id, chapter_index, title, content_json, page_number)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (book_id, chap.chapter_index, chap.title, chap.to_content_json(), chap.page_number),
+            )
+        conn.execute(
+            "UPDATE books SET total_chapters = ?, word_count = ? WHERE id = ?",
+            (len(parsed.chapters), parsed.word_count, book_id),
+        )
+
+    return {
+        "ok": True,
+        "book_id": book_id,
+        "total_chapters": len(parsed.chapters),
+        "word_count": parsed.word_count,
+    }

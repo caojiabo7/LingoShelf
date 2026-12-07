@@ -99,6 +99,7 @@ const serverApi = {
     }),
   updateBook: (bookId, payload) => apiRequest(`/api/books/${bookId}`, { method: "PUT", body: payload }),
   deleteBook: (bookId) => apiRequest(`/api/books/${bookId}`, { method: "DELETE" }),
+  reparseBook: (bookId) => apiRequest(`/api/books/${bookId}/reparse`, { method: "POST" }),
 
   lookupWord: (payload) => apiRequest("/api/translate/word", { method: "POST", body: payload }),
   translateSentence: (payload) => apiRequest("/api/translate/sentence", { method: "POST", body: payload }),
