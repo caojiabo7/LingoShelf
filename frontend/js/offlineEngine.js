@@ -10,6 +10,8 @@
  * - 全量 JSON 数据导出备份与一键恢复，便于手机与电脑跨端迁移
  */
 
+import { cleanTranslationText } from "./zhSimplify.js";
+
 const DB_NAME = "lingoshelf_offline_v1";
 const DB_VERSION = 1;
 
@@ -279,16 +281,99 @@ function candidateForms(word) {
   return Array.from(new Set(list.filter(Boolean)));
 }
 
-function lookupDictSync(rawWord) {
+const OCR_CONFUSION_MAP = {
+  c: ["e", "o"],
+  e: ["c", "o"],
+  r: ["t", "n"],
+  t: ["r", "l", "f"],
+  l: ["i", "t", "1"],
+  i: ["l", "j", "t"],
+  n: ["m", "r", "h"],
+  m: ["n"],
+  o: ["c", "e", "a"],
+  a: ["o", "e"],
+  u: ["n", "v"],
+  v: ["u", "y"],
+  h: ["b", "n"],
+  b: ["h", "d"],
+  d: ["b", "a"],
+  f: ["t", "l"],
+  s: ["a", "e"],
+};
+
+const PROTECTED_SPLIT_ANCHORS = new Set([
+  "a", "an", "the", "in", "on", "at", "to", "of", "for", "by", "as", "is",
+  "it", "its", "be", "or", "and", "but", "not", "from", "with", "that",
+  "this", "was", "were", "are", "has", "had", "can", "may", "will", "about",
+  "into", "over", "under", "first", "second", "third", "only", "also",
+]);
+
+function suggestOcrSpellingFixJs(rawWord) {
   if (!dictMap) return null;
-  const cands = candidateForms(rawWord);
+  const [, core] = stripEdgePunct(String(rawWord || "").trim());
+  if (core.length < 4 || !/^[A-Za-z]+$/.test(core)) return null;
+  const lower = core.toLowerCase();
+  if (Object.prototype.hasOwnProperty.call(dictMap, lower) || EXTRA_KNOWN_WORDS.has(lower)) return null;
+
+  const restoreCase = (cand) => {
+    if (core === core.toUpperCase()) return cand.toUpperCase();
+    if (/^[A-Z]/.test(core)) return cand[0].toUpperCase() + cand.slice(1);
+    return cand;
+  };
+  const hasWord = (w) => Object.prototype.hasOwnProperty.call(dictMap, w) || EXTRA_KNOWN_WORDS.has(w);
+
+  for (let i = 0; i < lower.length; i++) {
+    const reps = OCR_CONFUSION_MAP[lower[i]] || [];
+    for (const r of reps) {
+      const cand = lower.slice(0, i) + r + lower.slice(i + 1);
+      if (hasWord(cand)) return restoreCase(cand);
+    }
+  }
+  for (const [src, dst] of [["rn", "m"], ["vv", "w"], ["cl", "d"], ["ii", "u"]]) {
+    if (lower.includes(src)) {
+      const cand = lower.replace(src, dst);
+      if (hasWord(cand)) return restoreCase(cand);
+    }
+  }
+  const insChars = "iletaornshucd";
+  for (let ci = 0; ci < insChars.length; ci++) {
+    const ins = insChars[ci];
+    for (let i = 1; i <= lower.length; i++) {
+      const cand = lower.slice(0, i) + ins + lower.slice(i);
+      if (hasWord(cand)) return restoreCase(cand);
+    }
+  }
+  return null;
+}
+
+function lookupDictSync(rawWord, allowFuzzy = false) {
+  if (!dictMap) return null;
+  let queryWord = String(rawWord || "").trim();
+  let cands = candidateForms(queryWord);
   let matchedWord = null;
   let rec = null;
+  let ocrCorrectedFrom = "";
+
   for (const c of cands) {
     if (Object.prototype.hasOwnProperty.call(dictMap, c)) {
       matchedWord = c;
       rec = dictMap[c];
       break;
+    }
+  }
+  if (!rec && allowFuzzy) {
+    const fixed = suggestOcrSpellingFixJs(queryWord);
+    if (fixed && fixed.toLowerCase() !== queryWord.toLowerCase()) {
+      const fixedCands = candidateForms(fixed);
+      for (const c of fixedCands) {
+        if (Object.prototype.hasOwnProperty.call(dictMap, c)) {
+          ocrCorrectedFrom = queryWord;
+          queryWord = fixed;
+          matchedWord = c;
+          rec = dictMap[c];
+          break;
+        }
+      }
     }
   }
   if (!rec) return null;
@@ -298,8 +383,8 @@ function lookupDictSync(rawWord) {
   const lines = transClean.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
   const firstLine = lines.slice(0, 2).join("；") || transClean;
 
-  return {
-    word: rawWord.trim(),
+  const out = {
+    word: queryWord,
     lemma: matchedWord.toLowerCase(),
     phonetic,
     audio_url: "",
@@ -314,6 +399,8 @@ function lookupDictSync(rawWord) {
     engine: "local_dict",
     cached: true,
   };
+  if (ocrCorrectedFrom) out.ocr_corrected_from = ocrCorrectedFrom;
+  return out;
 }
 
 // ================= 文本解析与分句 =================
@@ -492,15 +579,21 @@ const VALID_2_LETTER_WORDS = new Set([
 
 const EXTRA_KNOWN_WORDS = new Set([
   "a", "i", "the", "and", "for", "are", "but", "not", "you", "all", "can",
-  "her", "was", "one", "our", "out", "its", "has", "had", "did", "his",
+  "her", "was", "were", "went", "using", "one", "our", "out", "its", "has", "had", "did", "his",
   "china", "chinese", "beijing", "beiping", "shanghai", "taiwan", "asia",
   "asian", "pacific", "russia", "canada", "india", "japan", "korea", "ming",
   "qing", "han", "tang", "song", "yuan", "zhou", "shang", "xia", "prc", "cpc",
   "cppcc", "bohai", "diaoyu", "nansha", "pamir", "heilongjiang", "wusulijiang",
   "badaling", "mohe", "zengmu", "confucianism", "taoism", "daoism", "buddhism",
+  "tibet", "tibetan", "qinghai", "tiananmen", "tianmen", "yangtze", "loess",
+  "yunnan", "guizhou", "sichuan", "tarim", "junggar", "qomolangma", "everest",
+  "kyrgyzstan", "tajikistan", "kazakhstan", "afghanistan", "pakistan", "nepal",
+  "bhutan", "myanmar", "laos", "vietnam", "brunei", "malaysia", "indonesia",
+  "philippines", "mongolia", "dongsha", "xisha", "zhongsha", "zedong",
   "kilometres", "kilometre", "centres", "centre", "honour", "colour", "colours",
   "symbolises", "symbolise", "neighbouring", "neighbours", "neighbour",
   "southernmost", "northernmost", "easternmost", "westernmost", "midpoint",
+  "cogwheel", "promulgation", "promulgating",
 ]);
 
 const PROTECTED_STANDALONE_WORDS = new Set([
@@ -586,10 +679,24 @@ function canJoinOcrSeq(segTexts, nextAfterFirstValid, ruleMode = "dict") {
   for (let i = 1; i < segTexts.length; i++) {
     if (/^["'(（\[]/.test(segTexts[i])) return false;
   }
+  if (segTexts.length === 2 && segTexts[0].endsWith("-") && /^[A-Za-z][A-Za-z-]*-$/.test(segTexts[0])) {
+    const [, c1] = stripEdgePunct(segTexts[1]);
+    if (c1 && /^[A-Za-z]+$/.test(c1)) return true;
+  }
   const lastSeg = segTexts[segTexts.length - 1];
   const pIdx = lastSeg.indexOf("(");
   const lastCheck = pIdx > 0 ? lastSeg.slice(0, pIdx) : lastSeg;
   const checkSegs = [...segTexts.slice(0, -1), lastCheck];
+
+  if (checkSegs[0].includes("-") && !checkSegs[0].endsWith("-")) {
+    const dashIdx = checkSegs[0].lastIndexOf("-");
+    const tail = checkSegs[0].slice(dashIdx + 1);
+    if (tail && dashIdx > 0) {
+      const joinedTail = [tail, ...checkSegs.slice(1)].join("");
+      const [, tailCore] = stripEdgePunct(joinedTail);
+      if (tailCore && /^[A-Za-z]+$/.test(tailCore) && isValidEnglishWordOcr(tailCore)) return true;
+    }
+  }
 
   const [, core0] = stripEdgePunct(checkSegs[0]);
   const [, joinedCore] = stripEdgePunct(checkSegs.join(""));
@@ -615,7 +722,94 @@ function canJoinOcrSeq(segTexts, nextAfterFirstValid, ruleMode = "dict") {
   return false;
 }
 
-function repairOcrWordTokens(tokens) {
+function splitTokenByPartsJs(token, parts) {
+  if (parts.length <= 1) return [token];
+  const weights = parts.map((p) => visualWeight(p));
+  const totalW = Math.max(0.5, weights.reduce((a, b) => a + b, 0));
+  const span = Math.max(token.x1 - token.x0, 1e-5);
+  let cur = token.x0;
+  const out = [];
+  for (let i = 0; i < parts.length; i++) {
+    const pw = span * (weights[i] / totalW);
+    if (parts[i]) {
+      out.push({ text: parts[i], x0: cur, y0: token.y0, x1: cur + pw, y1: token.y1 });
+    }
+    cur += pw;
+  }
+  return out;
+}
+
+function splitGluedOcrTokensJs(tokens) {
+  const out = [];
+  for (const tk of tokens) {
+    const txt = tk.text;
+    const mParen = txt.match(/^([A-Za-z0-9'’-]+)(\(.*?)$/);
+    if (mParen) {
+      const sub = splitTokenByPartsJs(tk, [mParen[1], mParen[2]]);
+      out.push(...splitGluedOcrTokensJs([sub[0]]), sub[1]);
+      continue;
+    }
+    if (
+      /\d/.test(txt) &&
+      /[A-Za-z]/.test(txt) &&
+      !/^\d{2,4}s[.,;:!?]?$/.test(txt) &&
+      !/^\d+(?:st|nd|rd|th)[.,;:!?]?$/i.test(txt) &&
+      /^[A-Za-z0-9.,;:!?'-]+$/.test(txt)
+    ) {
+      const segs = txt.match(/\d+(?:\.\d+)?|[A-Za-z'-]+|[.,;:!?]+/g) || [];
+      if (segs.length >= 2) {
+        if (/^[.,;:!?]+$/.test(segs[segs.length - 1])) {
+          segs[segs.length - 2] += segs.pop();
+        }
+        if (segs.length >= 2) {
+          out.push(...splitGluedOcrTokensJs(splitTokenByPartsJs(tk, segs)));
+          continue;
+        }
+      }
+    }
+    const [lead, core, trail] = stripEdgePunct(txt);
+    if (core.length >= 5 && /^[A-Za-z]+$/.test(core) && !isValidEnglishWordOcr(core)) {
+      let splitPair = null;
+      for (let pos = 2; pos < core.length - 1; pos++) {
+        const left = core.slice(0, pos);
+        const right = core.slice(pos);
+        if (isValidEnglishWordOcr(left) && isValidEnglishWordOcr(right)) {
+          if (PROTECTED_SPLIT_ANCHORS.has(left.toLowerCase()) || PROTECTED_SPLIT_ANCHORS.has(right.toLowerCase())) {
+            splitPair = [lead + left, right + trail];
+            break;
+          }
+        }
+      }
+      if (splitPair) {
+        out.push(...splitTokenByPartsJs(tk, splitPair));
+        continue;
+      }
+    }
+    out.push(tk);
+  }
+  return out;
+}
+
+function repairOcrWordTokens(rawTokens) {
+  let tokens = splitGluedOcrTokensJs(rawTokens);
+  // 处理像 `arevol` + `utionary` -> `a` + `revolutionary` 的前置单字母粘连跨块断词
+  const expanded = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const cur = tokens[i];
+    if (
+      i + 1 < tokens.length &&
+      /^[aA][a-z]{3,}$/.test(cur.text) &&
+      !isValidEnglishWordOcr(cur.text) &&
+      /^[a-z]+[.,;:!?]?$/.test(tokens[i + 1].text) &&
+      isValidEnglishWordOcr(cur.text.slice(1) + tokens[i + 1].text)
+    ) {
+      expanded.push(...splitTokenByPartsJs(cur, [cur.text[0], cur.text.slice(1)]));
+      continue;
+    }
+    expanded.push(cur);
+  }
+  tokens = expanded;
+
   const n = tokens.length;
   if (n <= 1) return tokens;
   const out = [];
@@ -858,12 +1052,17 @@ function reconstructPdfLinesAndWords(tcItems, viewport, pdfjs) {
 
     lines.push({ text: lineText, x0: lx0, y0: ly0, x1: lx1, y1: ly1, h: ly1 - ly0 });
     for (const tk of repairedTokens) {
+      if (tk.text === "(" || tk.text === ")" || tk.text === "[" || tk.text === "]") continue;
+      // 温和收紧 OCR 隐藏字体过高的上沿空白，让热区框紧贴印刷字母
+      const rh = Math.max(tk.y1 - tk.y0, 0.006);
+      const tightY0 = tk.y0 + rh * 0.14;
+      const tightY1 = tk.y1 - rh * 0.04;
       words.push({
         text: tk.text,
         x0: tk.x0,
-        y0: tk.y0,
+        y0: tightY1 > tightY0 ? tightY0 : tk.y0,
         x1: tk.x1,
-        y1: tk.y1,
+        y1: tightY1 > tightY0 ? tightY1 : tk.y1,
         block_no: lineIdx,
         context: lineText,
       });
@@ -1088,7 +1287,53 @@ async function callLLMChat(profile, systemPrompt, userPrompt) {
   return data?.choices?.[0]?.message?.content?.trim() || "";
 }
 
-async function callFreeSentenceTranslate(text, sourceLang, targetLang) {
+async function callYoudaoSuggest(word) {
+  const q = String(word || "").trim();
+  if (!q || q.length > 60) return null;
+  try {
+    const url = `https://dict.youdao.com/suggest?q=${encodeURIComponent(q)}&num=3&doctype=json`;
+    const data = await nativeHttpJson(url);
+    const entries = data?.data?.entries || [];
+    if (!entries.length) return null;
+    const ql = q.toLowerCase();
+    let chosen = entries.find((e) => String(e.entry || "").trim().toLowerCase() === ql);
+    if (!chosen) {
+      const firstEntry = String(entries[0].entry || "").trim().toLowerCase();
+      if (firstEntry.replaceAll("-", " ") === ql.replaceAll("-", " ")) chosen = entries[0];
+    }
+    if (!chosen || !chosen.explain) return null;
+    const explain = cleanTranslationText(chosen.explain, "zh-CN", true);
+    const m = explain.match(/^\s*([a-zA-Z]{1,4}\.)\s*/);
+    return { explain, pos: m ? m[1] : "" };
+  } catch {
+    return null;
+  }
+}
+
+async function callGoogleClients5Translate(text, sourceLang, targetLang) {
+  const src = sourceLang && sourceLang.startsWith("en") ? "en" : (sourceLang || "auto");
+  const tgt = targetLang || "zh-CN";
+  const url = `https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=${encodeURIComponent(src)}&tl=${encodeURIComponent(tgt)}&q=${encodeURIComponent(text.slice(0, 600))}`;
+  const data = await nativeHttpJson(url, {
+    headers: { "User-Agent": "Mozilla/5.0 Chrome/126.0.0.0 Safari/537.36" },
+  });
+  let seg = "";
+  if (Array.isArray(data) && data.length > 0) {
+    if (typeof data[0] === "string") seg = data.filter((x) => typeof x === "string").join("");
+    else if (Array.isArray(data[0])) seg = data.map((x) => (Array.isArray(x) ? String(x[0] || "") : "")).join("");
+  }
+  if (!seg) throw new Error("Google clients5 返回为空");
+  return seg.trim();
+}
+
+async function callFreeSentenceTranslate(text, sourceLang, targetLang, isWord = false) {
+  // 1. 优先走 Google clients5 简体通道（纯净简体、不吐繁体）
+  try {
+    const tr = await callGoogleClients5Translate(text, sourceLang, targetLang);
+    if (tr) return { text: cleanTranslationText(tr, targetLang, isWord), engine: "free_cn" };
+  } catch {
+    // 降级到 MyMemory
+  }
   const pair = `${sourceLang === "en" ? "en" : sourceLang}|${targetLang}`;
   const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text.slice(0, 480))}&langpair=${encodeURIComponent(pair)}`;
   const data = await nativeHttpJson(url);
@@ -1096,7 +1341,7 @@ async function callFreeSentenceTranslate(text, sourceLang, targetLang) {
   if (!translated || translated.includes("MYMEMORY WARNING")) {
     throw new Error("免费翻译额度暂忙，请在「设置」配置 DeepSeek / OpenAI 等大模型获得更优译文");
   }
-  return translated;
+  return { text: cleanTranslationText(translated, targetLang, isWord), engine: "free" };
 }
 
 // ================= 下载触发辅助 =================
@@ -1129,7 +1374,7 @@ export const offlineApi = {
     const isNative = Boolean(window.Capacitor?.isNativePlatform?.());
     return {
       app_name: "LingoShelf",
-      version: "1.1.3",
+      version: "1.1.4",
       offline_mode: true,
       is_native_app: isNative,
       can_shutdown: false,
@@ -1539,7 +1784,7 @@ export const offlineApi = {
     const knownRows = await idbGetAll("known_words");
     const isKnown = knownRows.some((k) => cands.has(k.lemma));
 
-    const dictHit = lookupDictSync(word);
+    const dictHit = lookupDictSync(word, true);
 
     if (forceAi && hasLlm) {
       try {
@@ -1551,9 +1796,9 @@ export const offlineApi = {
         const m = reply.match(/\{[\s\S]*\}/);
         const parsed = m ? JSON.parse(m[0]) : { context_meaning: reply, tip: "" };
         return {
-          ...(dictHit || { word, lemma: word.toLowerCase(), phonetic: "", audio_url: "", pos: "", translation: parsed.context_meaning, exam_tags: [] }),
-          context_meaning: parsed.context_meaning || dictHit?.translation || "",
-          tip: parsed.tip || dictHit?.tip || "",
+          ...(dictHit || { word, lemma: word.toLowerCase(), phonetic: "", audio_url: "", pos: "", translation: cleanTranslationText(parsed.context_meaning, targetLang, true), exam_tags: [] }),
+          context_meaning: cleanTranslationText(parsed.context_meaning || dictHit?.translation || "", targetLang, true),
+          tip: cleanTranslationText(parsed.tip || dictHit?.tip || "", targetLang, false),
           engine: `LLM (${profile.llm_model})`,
           cached: false,
           can_ai_deep_analyze: hasLlm,
@@ -1605,19 +1850,44 @@ export const offlineApi = {
       };
     }
 
+    // 1. 英译简中优先查有道词典免鉴权接口（国内直连，对 opening-up 等复合词返回标准简体中文）
+    const srcLang = payload.source_lang || "en";
+    if (srcLang.startsWith("en") && targetLang === "zh-CN") {
+      const yd = await callYoudaoSuggest(word);
+      if (yd && yd.explain) {
+        return {
+          word,
+          lemma: word.toLowerCase(),
+          phonetic: "",
+          audio_url: "",
+          pos: yd.pos || "",
+          translation: yd.explain,
+          context_meaning: yd.explain,
+          tip: "",
+          exam_tags: [],
+          engine: "youdao_dict",
+          cached: false,
+          can_ai_deep_analyze: hasLlm,
+          glossary_match: null,
+          saved_record: savedRecord,
+          is_known: isKnown,
+        };
+      }
+    }
+
     try {
-      const tr = await callFreeSentenceTranslate(word, payload.source_lang || "en", targetLang);
+      const trRes = await callFreeSentenceTranslate(word, srcLang, targetLang, true);
       return {
         word,
         lemma: word.toLowerCase(),
         phonetic: "",
         audio_url: "",
         pos: "",
-        translation: tr,
-        context_meaning: tr,
+        translation: trRes.text,
+        context_meaning: trRes.text,
         tip: "",
         exam_tags: [],
-        engine: "mymemory",
+        engine: trRes.engine,
         cached: false,
         can_ai_deep_analyze: hasLlm,
         glossary_match: null,
@@ -1625,6 +1895,37 @@ export const offlineApi = {
         is_known: isKnown,
       };
     } catch {
+      // 完全断网时对连字符复合词拆分子词查本地 31k 词典兜底
+      if (word.includes("-") && srcLang.startsWith("en") && targetLang === "zh-CN") {
+        const subHits = word
+          .split("-")
+          .filter(Boolean)
+          .map((sp) => {
+            const h = lookupDictSync(sp, true);
+            return h ? `${sp}: ${h.translation.split("\n")[0]}` : null;
+          })
+          .filter(Boolean);
+        if (subHits.length > 0) {
+          const joinedSub = subHits.join(" + ");
+          return {
+            word,
+            lemma: word.toLowerCase(),
+            phonetic: "",
+            audio_url: "",
+            pos: "",
+            translation: joinedSub,
+            context_meaning: joinedSub,
+            tip: "离线连字符复合词拆解参考",
+            exam_tags: [],
+            engine: "local_dict",
+            cached: true,
+            can_ai_deep_analyze: hasLlm,
+            glossary_match: null,
+            saved_record: savedRecord,
+            is_known: isKnown,
+          };
+        }
+      }
       return {
         word,
         lemma: word.toLowerCase(),
@@ -1655,8 +1956,11 @@ export const offlineApi = {
     const glossaryHits = await getGlossaryHits(text);
 
     const cached = await idbGet("trans_cache", cacheKey);
-    if (cached && (!payload.detail || cached.grammar_notes)) {
-      return { ...cached.value, cached: true, glossary_hits: glossaryHits };
+    if (cached && (!payload.detail || cached.value?.grammar_notes)) {
+      const val = { ...cached.value };
+      val.translation = cleanTranslationText(val.translation || "", targetLang, false);
+      if (val.grammar_notes) val.grammar_notes = cleanTranslationText(val.grammar_notes, targetLang, false);
+      return { ...val, cached: true, glossary_hits: glossaryHits };
     }
 
     const profile = await getProfile();
@@ -1684,19 +1988,19 @@ export const offlineApi = {
         }
       }
       result = {
-        translation,
-        grammar_notes: grammarNotes,
+        translation: cleanTranslationText(translation, targetLang, false),
+        grammar_notes: cleanTranslationText(grammarNotes, targetLang, false),
         engine: `LLM (${profile.llm_model})`,
         cached: false,
         glossary_hits: glossaryHits,
       };
     } else {
       try {
-        const translation = await callFreeSentenceTranslate(text, sourceLang, targetLang);
+        const trRes = await callFreeSentenceTranslate(text, sourceLang, targetLang, false);
         result = {
-          translation,
+          translation: trRes.text,
           grammar_notes: "提示：在「设置」中配置 DeepSeek / OpenAI 等大模型后，可自动生成长难句语法拆解。",
-          engine: "mymemory",
+          engine: trRes.engine,
           cached: false,
           glossary_hits: glossaryHits,
         };

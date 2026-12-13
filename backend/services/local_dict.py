@@ -179,7 +179,7 @@ def get_local_dict_stats() -> dict[str, Any]:
 
 
 def lookup_local_dict(raw_word: str) -> Optional[dict[str, Any]]:
-    """0ms 查询本地 SQLite 离线英汉词典。"""
+    """0ms 查询本地 SQLite 离线英汉词典（含英文变位还原与 OCR 单字母错字模糊纠错）。"""
     candidates = _candidate_forms(raw_word)
     if not candidates:
         return None
@@ -190,6 +190,25 @@ def lookup_local_dict(raw_word: str) -> Optional[dict[str, Any]]:
             f"SELECT * FROM local_dict WHERE word IN ({placeholders})",
             candidates,
         ).fetchall()
+
+    ocr_corrected_from = ""
+    if not rows:
+        # 尝试 OCR 错字 0ms 模糊纠错（如 Pacifc -> Pacific, berween -> between, Overvicw -> Overview）
+        from backend.services.ocr_repair import suggest_ocr_spelling_fix
+
+        fixed = suggest_ocr_spelling_fix(raw_word)
+        if fixed and fixed.lower() != raw_word.strip().lower():
+            fixed_cands = _candidate_forms(fixed)
+            ph2 = ",".join("?" for _ in fixed_cands)
+            with get_db() as conn:
+                rows = conn.execute(
+                    f"SELECT * FROM local_dict WHERE word IN ({ph2})",
+                    fixed_cands,
+                ).fetchall()
+            if rows:
+                ocr_corrected_from = raw_word.strip()
+                raw_word = fixed
+                candidates = fixed_cands
 
     if not rows:
         return None
@@ -213,7 +232,7 @@ def lookup_local_dict(raw_word: str) -> Optional[dict[str, Any]]:
         line.strip() for line in translation_clean.splitlines()[:2] if line.strip()
     )
 
-    return {
+    out = {
         "word": raw_word.strip(),
         "lemma": chosen["word"].lower(),
         "phonetic": phonetic,
@@ -228,6 +247,9 @@ def lookup_local_dict(raw_word: str) -> Optional[dict[str, Any]]:
         "engine": "local_dict",
         "cached": True,
     }
+    if ocr_corrected_from:
+        out["ocr_corrected_from"] = ocr_corrected_from
+    return out
 
 
 def import_ecdict_csv_lines(lines: Iterable[str], core_only: bool = True) -> dict[str, int]:

@@ -377,7 +377,15 @@ export async function renderReaderView(container, app, bookId, queryParams) {
       const engineLabel =
         res.engine === "local_dict"
           ? "本地离线词典 · 0ms"
+          : res.engine === "youdao_dict"
+          ? `有道词典 · 简体${res.cached ? " · 缓存" : ""}`
+          : res.engine === "free_cn"
+          ? `在线简体翻译${res.cached ? " · 缓存" : ""}`
           : `${res.engine}${res.cached ? " · 缓存" : ""}`;
+
+      const ocrFixHtml = res.ocr_corrected_from
+        ? `<div class="ocr-fix-banner">🔍 已自动纠正扫描错字：<code>${escapeHtml(res.ocr_corrected_from)}</code> → <strong>${escapeHtml(res.word)}</strong></div>`
+        : "";
 
       const glossaryHtml = glossaryHit
         ? `
@@ -412,16 +420,22 @@ export async function renderReaderView(container, app, bookId, queryParams) {
 
       popoverEl.innerHTML = `
         <div class="word-popover-head">
-          <div style="display:flex;align-items:baseline;gap:7px;flex-wrap:wrap;">
-            <span class="word-popover-title">${escapeHtml(res.word)}</span>
+          <div style="display:flex;align-items:baseline;gap:6px;flex-wrap:wrap;min-width:0;">
+            <span class="word-popover-title" id="pop-word-title" title="点击修改单词重查">${escapeHtml(res.word)}</span>
+            <button class="icon-btn" id="pop-edit-word" title="扫描词有误？点击手改单词重新查询" style="font-size:12px;">✎</button>
             ${res.phonetic ? `<span class="vocab-phonetic">${escapeHtml(res.phonetic)}</span>` : ""}
             ${res.pos ? `<span class="badge">${escapeHtml(res.pos)}</span>` : ""}
           </div>
-          <div style="display:flex;align-items:center;gap:4px;">
+          <div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
             <button class="icon-btn" id="pop-speak" title="朗读发音">🔊</button>
             <button class="icon-btn" id="pop-close" title="关闭">✕</button>
           </div>
         </div>
+        <form id="pop-edit-form" class="word-edit-form hidden">
+          <input type="text" id="pop-edit-input" class="input" style="height:30px;font-size:13px;flex:1;" value="${escapeHtml(res.word)}" autocomplete="off" spellcheck="false" />
+          <button type="submit" class="btn btn-sm btn-primary">重查</button>
+        </form>
+        ${ocrFixHtml}
 
         ${
           examTags.length > 0
@@ -466,6 +480,25 @@ export async function renderReaderView(container, app, bookId, queryParams) {
       positionPopover(popoverEl, anchorRect);
 
       popoverEl.querySelector("#pop-close")?.addEventListener("click", closeWordPopover);
+      const toggleEditWord = () => {
+        const ef = popoverEl.querySelector("#pop-edit-form");
+        const ei = popoverEl.querySelector("#pop-edit-input");
+        if (!ef || !ei) return;
+        ef.classList.toggle("hidden");
+        if (!ef.classList.contains("hidden")) {
+          ei.focus();
+          ei.select();
+        }
+      };
+      popoverEl.querySelector("#pop-edit-word")?.addEventListener("click", toggleEditWord);
+      popoverEl.querySelector("#pop-word-title")?.addEventListener("click", toggleEditWord);
+      popoverEl.querySelector("#pop-edit-form")?.addEventListener("submit", (ev) => {
+        ev.preventDefault();
+        const manualWord = (popoverEl.querySelector("#pop-edit-input")?.value || "").trim();
+        if (manualWord) {
+          handleWordClick({ word: manualWord, contextSentence, sentenceIndex, anchorRect, forceAi: false });
+        }
+      });
       popoverEl.querySelector("#pop-speak")?.addEventListener("click", () => {
         speakText(res.word, state.book.source_lang || "en", res.audio_url || "");
       });
@@ -573,6 +606,25 @@ export async function renderReaderView(container, app, bookId, queryParams) {
         <div class="word-popover-warn">查词失败：${escapeHtml(err.message)}</div>
       `;
       popoverEl.querySelector("#pop-close")?.addEventListener("click", closeWordPopover);
+      const toggleEditWord = () => {
+        const ef = popoverEl.querySelector("#pop-edit-form");
+        const ei = popoverEl.querySelector("#pop-edit-input");
+        if (!ef || !ei) return;
+        ef.classList.toggle("hidden");
+        if (!ef.classList.contains("hidden")) {
+          ei.focus();
+          ei.select();
+        }
+      };
+      popoverEl.querySelector("#pop-edit-word")?.addEventListener("click", toggleEditWord);
+      popoverEl.querySelector("#pop-word-title")?.addEventListener("click", toggleEditWord);
+      popoverEl.querySelector("#pop-edit-form")?.addEventListener("submit", (ev) => {
+        ev.preventDefault();
+        const manualWord = (popoverEl.querySelector("#pop-edit-input")?.value || "").trim();
+        if (manualWord) {
+          handleWordClick({ word: manualWord, contextSentence, sentenceIndex, anchorRect, forceAi: false });
+        }
+      });
     }
   }
 

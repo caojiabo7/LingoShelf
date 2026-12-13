@@ -14,6 +14,7 @@ from backend import config
 from backend.db.database import get_db
 from backend.services.local_dict import lookup_local_dict
 from backend.services.security import validate_llm_base_url
+from backend.services.zh_converter import clean_translation_text
 
 # MyMemory 使用的语言代码映射
 MYMEMORY_LANG_MAP = {
@@ -61,16 +62,45 @@ def _make_cache_key(
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def _get_cached_translation(cache_key: str) -> Optional[dict[str, Any]]:
+def _sanitize_result_dict(data: dict[str, Any], target_lang: str, is_word: bool = False) -> tuple[dict[str, Any], bool]:
+    """对翻译结果执行目标语种清洗（zh-CN 强制繁转简、去 HTML 实体与词条外层脏引号），返回 (结果, 是否有变化)。"""
+    changed = False
+    for field in ("translation", "context_meaning", "grammar_notes", "tip"):
+        val = data.get(field)
+        if isinstance(val, str) and val:
+            strip_q = is_word and field in ("translation", "context_meaning")
+            cleaned = clean_translation_text(val, target_lang=target_lang, strip_outer_quotes=strip_q)
+            if cleaned != val:
+                data[field] = cleaned
+                changed = True
+    if isinstance(data.get("key_phrases"), list):
+        new_kp = [
+            clean_translation_text(str(x), target_lang=target_lang, strip_outer_quotes=False)
+            for x in data["key_phrases"]
+        ]
+        if new_kp != data["key_phrases"]:
+            data["key_phrases"] = new_kp
+            changed = True
+    return data, changed
+
+
+def _get_cached_translation(cache_key: str, target_lang: str = "zh-CN", is_word: bool = False) -> Optional[dict[str, Any]]:
     with get_db() as conn:
         row = conn.execute(
-            "SELECT result_json, engine FROM translation_cache WHERE cache_key = ?",
+            "SELECT result_json, engine, kind FROM translation_cache WHERE cache_key = ?",
             (cache_key,),
         ).fetchone()
         if not row:
             return None
         try:
             data = json.loads(row["result_json"])
+            word_flag = is_word or row["kind"] == "word"
+            data, changed = _sanitize_result_dict(data, target_lang=target_lang, is_word=word_flag)
+            if changed:
+                conn.execute(
+                    "UPDATE translation_cache SET result_json = ? WHERE cache_key = ?",
+                    (json.dumps({k: v for k, v in data.items() if k != "cached"}, ensure_ascii=False), cache_key),
+                )
             data["cached"] = True
             data["engine"] = row["engine"]
             return data
@@ -198,6 +228,88 @@ async def _fetch_free_dictionary(word: str) -> dict[str, Any]:
         return {}
 
 
+async def _fetch_youdao_suggest(word: str) -> tuple[str, str]:
+    """调用有道词典免鉴权接口获取纯简体中文释义（国内直连极快，专治连字符复合词与短语）。"""
+    q = word.strip()
+    if not q or len(q) > 60:
+        return "", ""
+    try:
+        async with httpx.AsyncClient(timeout=5.0, follow_redirects=True) as client:
+            resp = await client.get(
+                "https://dict.youdao.com/suggest",
+                params={"q": q, "num": "3", "doctype": "json"},
+                headers={"User-Agent": "Mozilla/5.0"},
+            )
+            if resp.status_code != 200:
+                return "", ""
+            data = resp.json()
+            entries = (data.get("data") or {}).get("entries") or []
+            if not entries:
+                return "", ""
+            q_lower = q.lower()
+            chosen = next((e for e in entries if str(e.get("entry") or "").strip().lower() == q_lower), None)
+            if not chosen:
+                # 若无精确匹配，仅在词形非常接近时采用首条（防止无关联词误匹配）
+                first = entries[0]
+                first_entry = str(first.get("entry") or "").strip().lower()
+                if first_entry.replace("-", " ") == q_lower.replace("-", " "):
+                    chosen = first
+            if not chosen:
+                return "", ""
+            explain = clean_translation_text(str(chosen.get("explain") or ""), "zh-CN", strip_outer_quotes=True)
+            pos = ""
+            m = re.match(r"^\s*([a-zA-Z]{1,4}\.)\s*", explain)
+            if m:
+                pos = m.group(1)
+            return explain, pos
+    except Exception:
+        return "", ""
+
+
+async def _fetch_google_clients5_translate(text: str, source_lang: str, target_lang: str) -> str:
+    """调用 Google Chrome 词典扩展免鉴权简体翻译通道（无 429 限流，返回纯净简体中文）。"""
+    src = "en" if source_lang.startswith("en") else (source_lang or "auto")
+    tgt = target_lang or "zh-CN"
+    if src == tgt:
+        return text
+
+    chunks = _split_for_free_api(text, max_len=600)
+    results: list[str] = []
+    async with httpx.AsyncClient(timeout=8.0, follow_redirects=True) as client:
+        for chunk in chunks:
+            resp = await client.get(
+                "https://clients5.google.com/translate_a/t",
+                params={"client": "dict-chrome-ex", "sl": src, "tl": tgt, "q": chunk},
+                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36"},
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            seg = ""
+            if isinstance(data, list) and data:
+                if isinstance(data[0], str):
+                    seg = "".join(x for x in data if isinstance(x, str))
+                elif isinstance(data[0], list):
+                    seg = "".join(str(x[0]) for x in data if isinstance(x, list) and x)
+            if not seg:
+                raise ValueError("Empty response from clients5")
+            results.append(seg.strip())
+
+    joined = " ".join(r for r in results if r).strip()
+    return clean_translation_text(joined, target_lang=tgt, strip_outer_quotes=(len(text.split()) <= 2))
+
+
+async def _fetch_free_translate_chain(text: str, source_lang: str, target_lang: str, is_word: bool = False) -> tuple[str, str]:
+    """免费翻译优选链：Google clients5（简体优先） -> MyMemory（强制繁转简清洗兜底）。"""
+    try:
+        tr = await _fetch_google_clients5_translate(text, source_lang, target_lang)
+        if tr:
+            return clean_translation_text(tr, target_lang, strip_outer_quotes=is_word), "free_cn"
+    except Exception:
+        pass
+    tr = await _fetch_mymemory_translate(text, source_lang, target_lang)
+    return clean_translation_text(tr, target_lang, strip_outer_quotes=is_word), "free"
+
+
 async def _fetch_mymemory_translate(text: str, source_lang: str, target_lang: str) -> str:
     """调用 MyMemory 免费翻译 API（零配置开箱即用）。"""
     src = MYMEMORY_LANG_MAP.get(source_lang, source_lang or "en")
@@ -280,9 +392,9 @@ async def lookup_word(
             local_hit["can_ai_deep_analyze"] = use_llm
             return local_hit
 
-    engine_tag = f"llm:{llm_cfg['model']}" if use_llm and llm_cfg else "free"
+    engine_tag = f"llm:{llm_cfg['model']}" if use_llm and llm_cfg else "free_v2"
     cache_key = _make_cache_key("word", source_lang, target_lang, engine_tag, clean_word, context_sentence if use_llm else "")
-    cached = _get_cached_translation(cache_key)
+    cached = _get_cached_translation(cache_key, target_lang=target_lang, is_word=True)
     if cached:
         if local_hit and not cached.get("exam_tags"):
             cached["exam_tags"] = local_hit.get("exam_tags", [])
@@ -328,6 +440,7 @@ async def lookup_word(
                 "cached": False,
                 "can_ai_deep_analyze": False,
             }
+            result, _ = _sanitize_result_dict(result, target_lang=target_lang, is_word=True)
             _save_cached_translation(cache_key, "word", source_lang, target_lang, engine_tag, result)
             return result
         except Exception as exc:
@@ -355,20 +468,47 @@ async def _lookup_word_free(
     dict_info: dict[str, Any],
     warning: str = "",
 ) -> dict[str, Any]:
-    """免费词典 + MyMemory 翻译查词降级逻辑。"""
-    cache_key = _make_cache_key("word", source_lang, target_lang, "free", clean_word)
-    cached = _get_cached_translation(cache_key)
+    """免费查词优选链：有道简体词典 -> Google clients5 -> MyMemory（全链路强制繁转简清洗）。"""
+    cache_key = _make_cache_key("word", source_lang, target_lang, "free_v2", clean_word)
+    cached = _get_cached_translation(cache_key, target_lang=target_lang, is_word=True)
     if cached:
         if warning:
             cached["warning"] = warning
         return cached
 
     translated = ""
+    extra_pos = ""
+    used_engine = "free"
     network_error = ""
-    try:
-        translated = await _fetch_mymemory_translate(clean_word, source_lang, target_lang)
-    except Exception as exc:
-        network_error = f"免费翻译接口暂不可用（{exc.__class__.__name__}），建议在「设置」中配置大模型 API 或本地 Ollama。"
+
+    # 1. 英译简中优先查有道词典（国内免梯子直连、纯正简体中文、对 opening-up 等复合词极准）
+    if source_lang.startswith("en") and target_lang == "zh-CN":
+        yd_explain, yd_pos = await _fetch_youdao_suggest(clean_word)
+        if yd_explain:
+            translated = yd_explain
+            extra_pos = yd_pos
+            used_engine = "youdao_dict"
+
+    # 2. 未命中再走 Google clients5 -> MyMemory（强制繁转简清洗）
+    if not translated:
+        try:
+            translated, used_engine = await _fetch_free_translate_chain(
+                clean_word, source_lang, target_lang, is_word=True
+            )
+        except Exception as exc:
+            network_error = f"免费翻译接口暂不可用（{exc.__class__.__name__}），建议在「设置」中配置大模型 API 或本地 Ollama。"
+
+    # 3. 若完全断网且为连字符复合词（如 opening-up），自动拆分本地 31k 词典子词兜底
+    if not translated and "-" in clean_word and source_lang.startswith("en") and target_lang == "zh-CN":
+        sub_parts = [p for p in clean_word.split("-") if p]
+        sub_hits = []
+        for sp in sub_parts:
+            sh = lookup_local_dict(sp)
+            if sh and sh.get("translation"):
+                sub_hits.append(f"{sp}: {sh['translation'].splitlines()[0]}")
+        if sub_hits:
+            translated = " + ".join(sub_hits)
+            used_engine = "local_dict"
 
     en_meanings = dict_info.get("en_meanings", [])
     first_en_def = ""
@@ -380,19 +520,20 @@ async def _lookup_word_free(
         "lemma": lemma,
         "phonetic": dict_info.get("phonetic", ""),
         "audio_url": dict_info.get("audio_url", ""),
-        "pos": dict_info.get("pos", ""),
+        "pos": dict_info.get("pos", "") or extra_pos,
         "translation": translated or first_en_def or "暂无释义（可配置大模型获取深度解析）",
         "context_meaning": translated or first_en_def or "",
         "tip": first_en_def[:120] if first_en_def else "配置 OpenAI 兼容大模型可解锁语境精准释义与词根提示",
         "en_meanings": en_meanings,
-        "engine": "free",
+        "engine": used_engine,
         "cached": False,
     }
     if warning or network_error:
         result["warning"] = warning or network_error
 
+    result, _ = _sanitize_result_dict(result, target_lang=target_lang, is_word=True)
     if translated or first_en_def:
-        _save_cached_translation(cache_key, "word", source_lang, target_lang, "free", result)
+        _save_cached_translation(cache_key, "word", source_lang, target_lang, used_engine, result)
     return result
 
 
@@ -422,10 +563,10 @@ async def translate_sentence(
 
     kind = "sentence" if detail else "paragraph"
     use_llm = _has_valid_llm(llm_cfg)
-    engine_tag = f"llm:{llm_cfg['model']}" if use_llm and llm_cfg else "free"
+    engine_tag = f"llm:{llm_cfg['model']}" if use_llm and llm_cfg else "free_v2"
     cache_key = _make_cache_key(kind, source_lang, target_lang, engine_tag, cleaned, hints_sig)
 
-    cached = _get_cached_translation(cache_key)
+    cached = _get_cached_translation(cache_key, target_lang=target_lang, is_word=False)
     if cached:
         cached["glossary_hits"] = hints
         return cached
@@ -476,6 +617,7 @@ async def translate_sentence(
                     "engine": engine_tag,
                     "cached": False,
                 }
+            result, _ = _sanitize_result_dict(result, target_lang=target_lang, is_word=False)
             _save_cached_translation(cache_key, kind, source_lang, target_lang, engine_tag, result)
             return result
         except Exception as exc:
@@ -496,17 +638,18 @@ async def _translate_sentence_free(
     target_lang: str,
     warning: str = "",
 ) -> dict[str, Any]:
-    cache_key = _make_cache_key(kind, source_lang, target_lang, "free", cleaned)
-    cached = _get_cached_translation(cache_key)
+    cache_key = _make_cache_key(kind, source_lang, target_lang, "free_v2", cleaned)
+    cached = _get_cached_translation(cache_key, target_lang=target_lang, is_word=False)
     if cached:
         if warning:
             cached["warning"] = warning
         return cached
 
     translated = ""
+    used_engine = "free"
     err_msg = ""
     try:
-        translated = await _fetch_mymemory_translate(cleaned, source_lang, target_lang)
+        translated, used_engine = await _fetch_free_translate_chain(cleaned, source_lang, target_lang, is_word=False)
     except Exception as exc:
         err_msg = f"免费翻译服务暂不可达（{exc.__class__.__name__}），请检查网络或在「设置」中配置大模型 API。"
 
@@ -515,14 +658,15 @@ async def _translate_sentence_free(
         "translation": translated or "（暂无法获取译文，请在「设置」中配置大模型 API）",
         "grammar_notes": "提示：配置 OpenAI 兼容大模型（如 DeepSeek / OpenAI / Ollama）即可解锁长难句语法拆解与关键短语提炼。",
         "key_phrases": [],
-        "engine": "free",
+        "engine": used_engine,
         "cached": False,
     }
     if warning or err_msg:
         result["warning"] = warning or err_msg
 
+    result, _ = _sanitize_result_dict(result, target_lang=target_lang, is_word=False)
     if translated:
-        _save_cached_translation(cache_key, kind, source_lang, target_lang, "free", result)
+        _save_cached_translation(cache_key, kind, source_lang, target_lang, used_engine, result)
     return result
 
 

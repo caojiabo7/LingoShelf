@@ -18,7 +18,7 @@ def test_ocr_line_repair_real_chinese_culture_samples():
     )
     out1 = repair_ocr_line_text(s1)
     assert "The Chinese celebrate 1 October as the National Day" in out1
-    assert "in honour of the founding of the People's Republic of China(PRC)" in out1
+    assert "in honour of the founding of the People's Republic of China (PRC)" in out1
 
     s2 = (
         "On 27 September 1949, the Fi rst Pl enary Sessi on of the Chi nese "
@@ -92,3 +92,34 @@ def test_ocr_word_boxes_merge_and_preserve_real_boundaries():
     assert terr["x0"] == 269.10 and terr["x1"] == 307.98
     midp = next(it for it in repaired if it["text"] == "midpoint")
     assert midp["x0"] == 433.41 and midp["x1"] == 466.75
+
+
+def test_ocr_glued_words_brackets_hyphens_and_fuzzy_spell_fix():
+    from backend.services.local_dict import lookup_local_dict
+    from backend.services.ocr_repair import suggest_ocr_spelling_fix
+
+    init_db()
+    ensure_builtin_core_dict()
+
+    # 1. 粘连词、左括号、数字+字母与连字符续词
+    repaired_line = repair_ocr_line_text(
+        "On4 May1919arevol utionary movement wasfirst launched aboutan 18June promulgati on( of Qinghai-Ti bet."
+    )
+    assert "On 4" in repaired_line
+    assert "May 1919" in repaired_line
+    assert "was first" in repaired_line
+    assert "about an" in repaired_line
+    assert "18 June" in repaired_line
+    assert "promulgation" in repaired_line
+    assert "Qinghai-Tibet." in repaired_line
+
+    # 2. OCR 错字 0ms 模糊纠错
+    assert suggest_ocr_spelling_fix("Pacifc") == "Pacific"
+    assert suggest_ocr_spelling_fix("berween") == "between"
+    assert suggest_ocr_spelling_fix("Overvicw") == "Overview"
+
+    hit = lookup_local_dict("Pacifc")
+    assert hit is not None
+    assert hit["word"] == "Pacific"
+    assert hit.get("ocr_corrected_from") == "Pacifc"
+    assert "太平洋" in hit["translation"]

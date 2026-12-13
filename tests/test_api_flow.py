@@ -41,7 +41,12 @@ def client(tmp_path: Path, monkeypatch):
         mt_calls["count"] += 1
         return f"[{target_lang}] {text}"
 
+    async def fake_youdao(word: str):
+        return "", ""
+
     monkeypatch.setattr(trans_mod, "_fetch_free_dictionary", fake_dict)
+    monkeypatch.setattr(trans_mod, "_fetch_youdao_suggest", fake_youdao)
+    monkeypatch.setattr(trans_mod, "_fetch_google_clients5_translate", fake_mt)
     monkeypatch.setattr(trans_mod, "_fetch_mymemory_translate", fake_mt)
 
     app = main_mod.create_app()

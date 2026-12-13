@@ -21,8 +21,8 @@ if (!fs.existsSync(buildGradlePath)) {
 
 let gradle = fs.readFileSync(buildGradlePath, "utf-8");
 gradle = gradle
-  .replace(/versionCode\s+\d+/, "versionCode 10103")
-  .replace(/versionName\s+"[^"]+"/, 'versionName "1.1.3"');
+  .replace(/versionCode\s+\d+/, "versionCode 10104")
+  .replace(/versionName\s+"[^"]+"/, 'versionName "1.1.4"');
 
 const signingSnippet = "\napply from: '../../android_release_signing.gradle'\n";
 if (!gradle.includes("android_release_signing.gradle")) {

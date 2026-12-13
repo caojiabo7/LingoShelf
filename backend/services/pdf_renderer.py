@@ -76,13 +76,22 @@ def extract_pdf_page_layout(pdf_path: Path, page_number: int) -> dict[str, Any]:
 
         words_out: list[dict[str, Any]] = []
         for item in repaired:
+            # 过滤纯孤立标点（如单独的 "("），避免遮挡正常词点击
+            if item["text"] in ("(", ")", "[", "]", "（", "）"):
+                continue
+            # 温和收紧 OCR 隐藏字体过高的上沿空白，让选框更精准贴合印刷字符
+            raw_h = max(item["y1"] - item["y0"], 4.0)
+            tight_y0 = item["y0"] + raw_h * 0.14
+            tight_y1 = item["y1"] - raw_h * 0.04
+            if tight_y1 <= tight_y0:
+                tight_y0, tight_y1 = item["y0"], item["y1"]
             words_out.append(
                 {
                     "text": item["text"],
                     "x0": round(item["x0"] / width, 5),
-                    "y0": round(item["y0"] / height, 5),
+                    "y0": round(tight_y0 / height, 5),
                     "x1": round(item["x1"] / width, 5),
-                    "y1": round(item["y1"] / height, 5),
+                    "y1": round(tight_y1 / height, 5),
                     "block_no": item["block_no"],
                     "context": block_text_map.get(item["block_no"], item["text"]),
                 }

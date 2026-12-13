@@ -527,6 +527,21 @@
   font-size: 18px;
   font-weight: 700;
   color: var(--primary);
+  cursor: pointer;
+}
+
+.word-edit-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ocr-fix-banner {
+  font-size: 12px;
+  color: #1d4ed8;
+  background: rgba(37, 99, 235, 0.08);
+  border-radius: var(--radius-sm);
+  padding: 5px 8px;
 }
 
 .word-popover-meaning {
@@ -584,6 +599,11 @@
   border: 1px solid var(--border-color);
   overflow: hidden;
   user-select: none;
+}
+
+.pdf-page-box.marquee-touch-mode {
+  touch-action: none;
+  cursor: crosshair;
 }
 
 .pdf-page-img {

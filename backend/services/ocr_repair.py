@@ -24,15 +24,49 @@ VALID_2_LETTER_WORDS = frozenset({
 # 高频独立完整词与常见中国/世界专有名词补充（确保即使词库精简或大小写不同也能秒认）
 EXTRA_KNOWN_WORDS = frozenset({
     "a", "i", "the", "and", "for", "are", "but", "not", "you", "all", "can",
-    "her", "was", "one", "our", "out", "its", "has", "had", "did", "his",
+    "her", "was", "were", "went", "using", "one", "our", "out", "its", "has", "had", "did", "his",
     "china", "chinese", "beijing", "beiping", "shanghai", "taiwan", "asia",
     "asian", "pacific", "russia", "canada", "india", "japan", "korea", "ming",
     "qing", "han", "tang", "song", "yuan", "zhou", "shang", "xia", "prc", "cpc",
     "cppcc", "bohai", "diaoyu", "nansha", "pamir", "heilongjiang", "wusulijiang",
     "badaling", "mohe", "zengmu", "confucianism", "taoism", "daoism", "buddhism",
+    "tibet", "tibetan", "qinghai", "tiananmen", "tianmen", "yangtze", "loess",
+    "yunnan", "guizhou", "sichuan", "tarim", "junggar", "qomolangma", "everest",
+    "kyrgyzstan", "tajikistan", "kazakhstan", "afghanistan", "pakistan", "nepal",
+    "bhutan", "myanmar", "laos", "vietnam", "brunei", "malaysia", "indonesia",
+    "philippines", "mongolia", "dongsha", "xisha", "zhongsha", "zedong",
     "kilometres", "kilometre", "centres", "centre", "honour", "colour", "colours",
     "symbolises", "symbolise", "neighbouring", "neighbours", "neighbour",
     "southernmost", "northernmost", "easternmost", "westernmost", "midpoint",
+    "cogwheel", "promulgation", "promulgating",
+})
+
+# OCR 形近字符替换表（用于 0ms 模糊纠错，如 Pacifc->Pacific, berween->between, Overvicw->Overview）
+_OCR_CONFUSION_MAP: dict[str, tuple[str, ...]] = {
+    "c": ("e", "o"),
+    "e": ("c", "o"),
+    "r": ("t", "n"),
+    "t": ("r", "l", "f"),
+    "l": ("i", "t", "1"),
+    "i": ("l", "j", "t"),
+    "n": ("m", "r", "h"),
+    "m": ("n",),
+    "o": ("c", "e", "a"),
+    "a": ("o", "e"),
+    "u": ("n", "v"),
+    "v": ("u", "y"),
+    "h": ("b", "n"),
+    "b": ("h", "d"),
+    "d": ("b", "a"),
+    "f": ("t", "l"),
+    "s": ("a", "e"),
+}
+
+_PROTECTED_SPLIT_ANCHORS = frozenset({
+    "a", "an", "the", "in", "on", "at", "to", "of", "for", "by", "as", "is",
+    "it", "its", "be", "or", "and", "but", "not", "from", "with", "that",
+    "this", "was", "were", "are", "has", "had", "can", "may", "will", "about",
+    "into", "over", "under", "first", "second", "third", "only", "also",
 })
 
 # 常见独立短词：本身已合法，防止被贪心吞并进错误组合（如 `a l and` 里的 `a`）
@@ -197,6 +231,12 @@ def _can_join_sequence(
         if re.match(r"^[\"'(（\[]", t):
             return False
 
+    # 特殊情形 1：首段以连字符结尾（如 `opening-` + `up` -> `opening-up`）
+    if len(seg_texts) == 2 and seg_texts[0].endswith("-") and re.fullmatch(r"[A-Za-z][A-Za-z-]*-", seg_texts[0]):
+        _, c1, _ = _strip_edge_punct(seg_texts[1])
+        if c1 and re.fullmatch(r"[A-Za-z]+", c1):
+            return True
+
     # 处理末段紧贴左括号的情形（如 `Chi` + `na(PRC)` -> 仅拿 `na` 参与拼词校验）
     last_seg = seg_texts[-1]
     paren_idx = last_seg.find("(")
@@ -205,6 +245,17 @@ def _can_join_sequence(
     else:
         last_check = last_seg
     check_segs = [*seg_texts[:-1], last_check]
+
+    # 特殊情形 2：首段含连字符（如 `Qinghai-Ti` + `bet` -> 只检查 `Ti` + `bet` = `Tibet`）
+    if "-" in check_segs[0] and not check_segs[0].endswith("-"):
+        prefix, tail = check_segs[0].rsplit("-", 1)
+        if tail and prefix:
+            sub_segs = [tail, *check_segs[1:]]
+            joined_tail = "".join(sub_segs)
+            _, tail_core, _ = _strip_edge_punct(joined_tail)
+            if tail_core and re.fullmatch(r"[A-Za-z]+", tail_core):
+                if is_valid_english_word(tail_core, known_set):
+                    return True
 
     _, core0, _ = _strip_edge_punct(check_segs[0])
     joined_full = "".join(check_segs)
@@ -245,15 +296,181 @@ def _can_join_sequence(
     return False
 
 
+def _visual_weight(text: str) -> float:
+    total = 0.0
+    for ch in text:
+        if ch in "iltfjI1.,;:'\"|!()[]":
+            total += 0.55
+        elif ch in "mwMW@":
+            total += 1.45
+        else:
+            total += 1.0
+    return max(total, 0.5)
+
+
+def _split_item_by_parts(item: dict[str, Any], parts: list[str], has_coords: bool) -> list[dict[str, Any]]:
+    """按字符视觉宽度比例将一个粘连词框切分为多个子词框。"""
+    if len(parts) <= 1:
+        return [item]
+    if not has_coords:
+        return [{**item, "text": p} for p in parts if p]
+    weights = [_visual_weight(p) for p in parts]
+    total_w = sum(weights) or 1.0
+    x0 = float(item["x0"])
+    span = max(float(item["x1"]) - x0, 1e-4)
+    out: list[dict[str, Any]] = []
+    cur = x0
+    for p, w in zip(parts, weights):
+        pw = span * (w / total_w)
+        if p:
+            out.append({**item, "text": p, "x0": cur, "x1": cur + pw})
+        cur += pw
+    return out
+
+
+def _split_glued_ocr_items(
+    items: list[dict[str, Any]],
+    known_set: frozenset[str],
+    has_coords: bool = True,
+) -> list[dict[str, Any]]:
+    """
+    拆开 OCR 漏空格造成的粘连词与紧贴左括号：
+    1. `China(` / `on(` -> `China` + `(`（让 `promulgati` + `on` 顺利合并，且点词不带括号）
+    2. `18June` / `67of` / `On4` / `May1919arevol` -> 按字母/数字边界拆开（保留 1930s / 1st / 2nd 等）
+    3. `wasfirst` / `aboutan` -> 对不在词典里的纯英文粘连词，拆分为两个高频合法词
+    """
+    out: list[dict[str, Any]] = []
+    for item in items:
+        txt = item["text"]
+        # 1. 剥离紧贴词尾的左括号，如 `China(`、`on(`、`Conference(`
+        m_paren = re.match(r"^([A-Za-z0-9'’-]+)(\(.*?)$", txt)
+        if m_paren:
+            parts = [m_paren.group(1), m_paren.group(2)]
+            sub = _split_item_by_parts(item, parts, has_coords)
+            # 递归处理左半段（可能还含数字粘连）
+            out.extend(_split_glued_ocr_items([sub[0]], known_set, has_coords))
+            out.append(sub[1])
+            continue
+
+        # 2. 数字与字母粘连（跳过 1930s, 1st, 2nd, 3rd, 4th, 20th 等合法数字后缀）
+        if (
+            any(c.isdigit() for c in txt)
+            and any(c.isalpha() for c in txt)
+            and not re.fullmatch(r"\d{2,4}s[.,;:!?]?", txt)
+            and not re.fullmatch(r"\d+(?:st|nd|rd|th)[.,;:!?]?", txt, re.IGNORECASE)
+            and re.fullmatch(r"[A-Za-z0-9.,;:!?'-]+", txt)
+        ):
+            segs = re.findall(r"\d+(?:\.\d+)?|[A-Za-z'-]+|[.,;:!?]+", txt)
+            if len(segs) >= 2:
+                # 若末段是纯标点，粘回前一段
+                if len(segs) >= 2 and re.fullmatch(r"[.,;:!?]+", segs[-1]):
+                    segs[-2] += segs[-1]
+                    segs.pop()
+                if len(segs) >= 2:
+                    sub = _split_item_by_parts(item, segs, has_coords)
+                    out.extend(_split_glued_ocr_items(sub, known_set, has_coords))
+                    continue
+
+        # 3. 纯英文双词漏空格粘连（如 wasfirst -> was + first, aboutan -> about + an）
+        lead, core, trail = _strip_edge_punct(txt)
+        if (
+            len(core) >= 5
+            and re.fullmatch(r"[A-Za-z]+", core)
+            and not is_valid_english_word(core, known_set)
+        ):
+            split_pair: Optional[tuple[str, str]] = None
+            for pos in range(2, len(core) - 1):
+                left = core[:pos]
+                right = core[pos:]
+                if is_valid_english_word(left, known_set) and is_valid_english_word(right, known_set):
+                    if left.lower() in _PROTECTED_SPLIT_ANCHORS or right.lower() in _PROTECTED_SPLIT_ANCHORS:
+                        split_pair = (lead + left, right + trail)
+                        break
+            if split_pair:
+                out.extend(_split_item_by_parts(item, [split_pair[0], split_pair[1]], has_coords))
+                continue
+
+        out.append(item)
+    return out
+
+
+def suggest_ocr_spelling_fix(raw_word: str, known_set: Optional[frozenset[str]] = None) -> Optional[str]:
+    """
+    0ms OCR 错字编辑距离=1 模糊纠错（如 Pacifc -> Pacific, berween -> between, Overvicw -> Overview）。
+    仅当原词本身不在 31k 词典且长度 >= 4 时触发，优先匹配 OCR 形近字符替换与单字母漏字。
+    """
+    if known_set is None:
+        known_set = get_known_word_set()
+    _, core, _ = _strip_edge_punct(raw_word.strip())
+    if len(core) < 4 or not re.fullmatch(r"[A-Za-z]+", core):
+        return None
+    lower = core.lower()
+    if lower in known_set or is_valid_english_word(lower, known_set):
+        return None
+
+    def _restore_case(cand: str) -> str:
+        if core.isupper():
+            return cand.upper()
+        if core[0].isupper():
+            return cand[0].upper() + cand[1:]
+        return cand
+
+    # 1. 优先尝试 OCR 高频形近字单字符替换（如 berween->between, Overvicw->Overview）
+    for idx, ch in enumerate(lower):
+        for rep in _OCR_CONFUSION_MAP.get(ch, ()):
+            cand = lower[:idx] + rep + lower[idx + 1 :]
+            if cand in known_set:
+                return _restore_case(cand)
+
+    # 2. 尝试 OCR 双字符粘连替换（rn <-> m, vv <-> w, cl <-> d）
+    for src, dst in (("rn", "m"), ("vv", "w"), ("cl", "d"), ("ii", "u")):
+        if src in lower:
+            cand = lower.replace(src, dst, 1)
+            if cand in known_set:
+                return _restore_case(cand)
+
+    # 3. 尝试补全 OCR 漏识别的单个窄字母（优先 i/l/e/t/a/o/r/n，如 Pacifc -> Pacific, Tbet -> Tibet）
+    for ins in "iletaornshucd":
+        for idx in range(1, len(lower) + 1):
+            cand = lower[:idx] + ins + lower[idx:]
+            if cand in known_set:
+                return _restore_case(cand)
+
+    return None
+
+
 def _merge_line_items(
     items: list[dict[str, Any]],
     known_set: frozenset[str],
     has_coords: bool = True,
 ) -> list[dict[str, Any]]:
-    """对同一行按从左到右排列的词项执行两阶段贪心合并：先全窗口匹配 31k 词典（规则 A），再兜底专有名词（规则 B）。"""
+    """对同一行按从左到右排列的词项执行双向 OCR 重构：先拆粘连词与括号，再做两阶段词典贪心合并。"""
+    items = _split_glued_ocr_items(items, known_set, has_coords=has_coords)
     n = len(items)
     if n <= 1:
         return items
+
+    # 额外处理像 `arevol` + `utionary` -> `a` + `revolutionary` 的前置单字母粘连跨块断词
+    expanded: list[dict[str, Any]] = []
+    idx = 0
+    while idx < n:
+        cur = items[idx]
+        if (
+            idx + 1 < n
+            and re.fullmatch(r"[aA][a-z]{3,}", cur["text"])
+            and not is_valid_english_word(cur["text"], known_set)
+            and re.fullmatch(r"[a-z]+[.,;:!?]?", items[idx + 1]["text"])
+        ):
+            rest_joined = cur["text"][1:] + items[idx + 1]["text"]
+            if is_valid_english_word(rest_joined, known_set):
+                sub = _split_item_by_parts(cur, [cur["text"][0], cur["text"][1:]], has_coords)
+                expanded.extend(sub)
+                idx += 1
+                continue
+        expanded.append(cur)
+        idx += 1
+    items = expanded
+    n = len(items)
 
     result: list[dict[str, Any]] = []
     i = 0
