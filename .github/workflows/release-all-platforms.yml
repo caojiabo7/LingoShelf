@@ -9,13 +9,13 @@ on:
       release_tag:
         description: "可选：手动发布时的版本号标签（例如 v1.1.0）"
         required: false
-        default: "v1.1.4"
+        default: "v1.2.0"
 
 permissions:
   contents: write
 
 env:
-  APP_VERSION: "1.1.4"
+  APP_VERSION: "1.2.0"
   PYTHONUTF8: "1"
 
 jobs:
