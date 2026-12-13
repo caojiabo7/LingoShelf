@@ -12,12 +12,15 @@ import { api, showToast } from "../api.js";
 import {
   closeModal,
   escapeHtml,
+  formatDictMeaning,
+  formatEngineLabel,
   getWordMasteryLevel,
   normalizeWord,
   openModal,
   renderInteractiveSentenceHtml,
   simpleLemma,
   speakText,
+  splitTags,
 } from "../utils.js";
 import { renderPdfOriginalPage } from "./pdfReader.js";
 
@@ -40,6 +43,8 @@ export async function renderReaderView(container, app, bookId, queryParams) {
     paragraphTranslations: new Map(),
     inlineSentCache: new Map(), // sentIdx -> translation result
     openInlineSent: new Map(), // paraIdx -> sentIdx 当前原地展开的句子
+    bookmarks: [],
+    tocTab: "chapters", // 'chapters' | 'bookmarks'
     pdfCleanup: null,
     tts: {
       open: false,
@@ -54,9 +59,14 @@ export async function renderReaderView(container, app, bookId, queryParams) {
   container.innerHTML = `<div class="page-container"><div class="empty-state">正在加载电子书...</div></div>`;
 
   try {
-    const [detail, vocabIdx] = await Promise.all([api.getBook(bookId), api.getVocabIndex()]);
+    const [detail, vocabIdx, bmRes] = await Promise.all([
+      api.getBook(bookId),
+      api.getVocabIndex(),
+      api.listBookmarks(bookId).catch(() => ({ items: [] })),
+    ]);
     state.book = detail.book;
     state.chapters = detail.chapters || [];
+    state.bookmarks = bmRes.items || [];
     if (
       detail.book.progress &&
       Number(detail.book.progress.chapter_index) === state.chapterIndex &&
@@ -90,11 +100,11 @@ export async function renderReaderView(container, app, bookId, queryParams) {
           <span class="reader-book-title" title="${escapeHtml(state.book.title)}">${escapeHtml(state.book.title)}</span>
         </div>
         <div class="reader-toolbar-right">
-          <div class="mode-segmented" id="click-mode-toggle" title="切换点击正文的行为（右键点击任意句子也可随时翻译）">
+          <div class="mode-segmented ${isPdf && state.pdfViewMode === "original" ? "hidden" : ""}" id="click-mode-toggle" title="切换点击正文的行为（右键点击任意句子也可随时翻译）">
             <button type="button" class="mode-seg-btn ${state.clickMode === "word" ? "active" : ""}" data-click-mode="word">点词</button>
             <button type="button" class="mode-seg-btn ${state.clickMode === "sentence" ? "active" : ""}" data-click-mode="sentence">点句</button>
           </div>
-          ${isPdf ? `<button class="btn btn-sm btn-secondary" id="btn-toggle-pdf-mode">流式双语</button>` : ""}
+          ${isPdf ? `<button class="btn btn-sm btn-secondary" id="btn-toggle-pdf-mode">流式阅读</button>` : ""}
           <button class="btn btn-sm btn-secondary" id="btn-toggle-bilingual">双语对照</button>
           <button class="btn btn-sm btn-ghost" id="btn-toggle-tts" title="逐句语音连读">🎧 听读</button>
 
@@ -132,6 +142,9 @@ export async function renderReaderView(container, app, bookId, queryParams) {
           <div class="toolbar-popover-anchor">
             <button class="btn btn-sm btn-secondary" id="btn-more-menu" title="更多精读工具">···</button>
             <div class="toolbar-dropdown hidden" id="more-dropdown">
+              <button type="button" class="dropdown-menu-btn" id="btn-add-page-bookmark">
+                <span>🔖 添加当前${isPdf ? "页" : "章"}书签</span>
+              </button>
               <button type="button" class="dropdown-menu-btn" id="btn-vocab-preview">
                 <span>🎯 本章考纲难词预习</span>
                 <span class="badge">0ms</span>
@@ -172,8 +185,15 @@ export async function renderReaderView(container, app, bookId, queryParams) {
       <div class="reader-progress-track"><div class="reader-progress-fill" id="reader-progress-fill"></div></div>
 
       <div class="reader-workspace">
+        <div class="toc-backdrop hidden" id="toc-backdrop"></div>
         <aside class="reader-toc ${window.innerWidth <= 1080 ? "collapsed" : ""}" id="reader-toc">
-          <div class="toc-title">章节目录</div>
+          <div class="toc-header">
+            <div class="toc-tabs" id="toc-tabs">
+              <button type="button" class="toc-tab-btn active" data-toc-tab="chapters">目录</button>
+              <button type="button" class="toc-tab-btn" data-toc-tab="bookmarks">🔖 书签 (<span id="bm-count">${state.bookmarks.length}</span>)</button>
+            </div>
+            <button type="button" class="icon-btn" id="btn-close-toc" aria-label="关闭目录">✕</button>
+          </div>
           <div id="toc-list">
             ${state.chapters
               .map(
@@ -184,6 +204,12 @@ export async function renderReaderView(container, app, bookId, queryParams) {
             `
               )
               .join("")}
+          </div>
+          <div id="bookmark-panel" class="hidden">
+            <button type="button" class="btn btn-sm btn-primary" id="btn-bm-add-current" style="width:100%;margin-bottom:10px;">
+              ＋ 收藏当前${isPdf ? "页" : "章"}为书签
+            </button>
+            <div id="bookmark-list"></div>
           </div>
         </aside>
 
@@ -230,7 +256,15 @@ export async function renderReaderView(container, app, bookId, queryParams) {
   `;
 
   const stageEl = container.querySelector("#reader-stage");
+  const readerShellEl = container.querySelector(".reader-shell");
+  const readerToolbarEl = container.querySelector(".reader-toolbar");
+  const clickModeToggleEl = container.querySelector("#click-mode-toggle");
   const tocEl = container.querySelector("#reader-toc");
+  const tocBackdropEl = container.querySelector("#toc-backdrop");
+  const tocListEl = container.querySelector("#toc-list");
+  const bookmarkPanelEl = container.querySelector("#bookmark-panel");
+  const bookmarkListEl = container.querySelector("#bookmark-list");
+  const bmCountEl = container.querySelector("#bm-count");
   const inspectorEl = container.querySelector("#reader-inspector");
   const inspectorBodyEl = container.querySelector("#inspector-body");
   const popoverEl = container.querySelector("#word-popover");
@@ -248,6 +282,150 @@ export async function renderReaderView(container, app, bookId, queryParams) {
   const ttsBar = container.querySelector("#tts-player-bar");
   const ttsPlayBtn = container.querySelector("#tts-play-pause");
   const ttsProgressEl = container.querySelector("#tts-progress");
+
+  function syncToolbarHeight() {
+    if (!readerShellEl || !readerToolbarEl) return;
+    const h = Math.ceil(readerToolbarEl.getBoundingClientRect().height || 52);
+    readerShellEl.style.setProperty("--reader-toolbar-h", `${h}px`);
+    const topNav = document.querySelector(".top-nav");
+    if (topNav) {
+      const navH = Math.ceil(topNav.getBoundingClientRect().height || 58);
+      readerShellEl.style.setProperty("--nav-height", `${navH}px`);
+    }
+  }
+
+  function syncPdfToolbarState() {
+    const inPdfOriginal = isPdf && state.pdfViewMode === "original";
+    clickModeToggleEl?.classList.toggle("hidden", inPdfOriginal);
+    if (pdfModeBtn) {
+      pdfModeBtn.textContent = inPdfOriginal ? "流式阅读" : "PDF 原版";
+    }
+    syncToolbarHeight();
+  }
+
+  function renderBookmarksList() {
+    if (bmCountEl) bmCountEl.textContent = String(state.bookmarks.length);
+    if (!bookmarkListEl) return;
+    if (state.bookmarks.length === 0) {
+      bookmarkListEl.innerHTML = `<div style="font-size:12.5px;color:var(--text-muted);padding:12px 6px;line-height:1.6;">暂无书签或批注。点击上方按钮收藏当前页，或在 PDF 框选 / 划句精读栏中点击「🖍 存为高亮批注」。</div>`;
+      return;
+    }
+    bookmarkListEl.innerHTML = state.bookmarks
+      .map((bm) => {
+        const loc = isPdf ? `第 ${(bm.page_number || bm.chapter_index + 1)} 页` : `第 ${bm.chapter_index + 1} 章`;
+        const isHl = bm.kind === "highlight";
+        const colorCls = ["amber", "green", "blue"].includes(bm.color) ? bm.color : "amber";
+        return `
+          <div class="bm-item" data-bm-jump="${bm.chapter_index}">
+            <div class="bm-item-head">
+              <span class="bm-loc"><span class="bm-dot dot-${colorCls}"></span>${isHl ? "🖍 批注" : "🔖 书签"} · ${loc}</span>
+              <button type="button" class="icon-btn bm-del-btn" data-bm-del="${bm.id}" title="删除">✕</button>
+            </div>
+            ${bm.quote ? `<div class="bm-quote">“${escapeHtml(bm.quote.slice(0, 90))}${bm.quote.length > 90 ? "…" : ""}”</div>` : ""}
+            ${bm.note ? `<div class="bm-note">${escapeHtml(bm.note)}</div>` : ""}
+          </div>
+        `;
+      })
+      .join("");
+  }
+
+  async function refreshBookmarks() {
+    if (!app.user) return;
+    try {
+      const res = await api.listBookmarks(state.book.id);
+      state.bookmarks = res.items || [];
+      renderBookmarksList();
+    } catch {
+      // 忽略
+    }
+  }
+
+  async function addQuickPageBookmark() {
+    if (!app.user) {
+      showToast("请先登录账号后再保存书签", "info");
+      app.openAuthModal("login");
+      return;
+    }
+    const chapMeta = state.chapters[state.chapterIndex];
+    const pageNum = (chapMeta && chapMeta.page_number) || state.chapterIndex + 1;
+    const defaultLabel = chapMeta?.title || (isPdf ? `第 ${pageNum} 页` : `第 ${state.chapterIndex + 1} 章`);
+    openModal(
+      `添加${isPdf ? "页" : "章"}书签（${defaultLabel}）`,
+      `
+        <form id="add-bm-form">
+          <div class="form-group">
+            <label>书签备注（可选）</label>
+            <input type="text" name="note" class="input" placeholder="例如：重要考点 / 明天从这里继续精读" autofocus />
+          </div>
+          <div class="form-group">
+            <label>标记颜色</label>
+            <div class="hl-color-picker">
+              <label class="hl-color-opt"><input type="radio" name="color" value="amber" checked /><span class="bm-dot dot-amber"></span> 琥珀黄</label>
+              <label class="hl-color-opt"><input type="radio" name="color" value="green" /><span class="bm-dot dot-green"></span> 荧光绿</label>
+              <label class="hl-color-opt"><input type="radio" name="color" value="blue" /><span class="bm-dot dot-blue"></span> 天空蓝</label>
+            </div>
+          </div>
+          <div style="display:flex;justify-content:flex-end;gap:8px;">
+            <button type="button" class="btn btn-secondary" id="bm-cancel">取消</button>
+            <button type="submit" class="btn btn-primary">保存书签</button>
+          </div>
+        </form>
+      `,
+      (bodyEl) => {
+        bodyEl.querySelector("#bm-cancel").addEventListener("click", closeModal);
+        bodyEl.querySelector("#add-bm-form").addEventListener("submit", async (e) => {
+          e.preventDefault();
+          const fd = new FormData(e.currentTarget);
+          try {
+            await api.createBookmark(state.book.id, {
+              chapter_index: state.chapterIndex,
+              page_number: isPdf ? pageNum : 0,
+              kind: "bookmark",
+              quote: defaultLabel,
+              note: String(fd.get("note") || "").trim(),
+              color: String(fd.get("color") || "amber"),
+              rect_json: "",
+            });
+            closeModal();
+            await refreshBookmarks();
+            showToast("书签已保存", "success");
+          } catch (err) {
+            showToast(err.message, "error");
+          }
+        });
+      }
+    );
+  }
+
+  renderBookmarksList();
+
+  function setTocOpen(open) {
+    tocEl.classList.toggle("collapsed", !open);
+    if (tocBackdropEl) {
+      tocBackdropEl.classList.toggle("hidden", !open || window.innerWidth > 1080);
+    }
+  }
+
+  function setTtsBarOpen(open) {
+    state.tts.open = open;
+    ttsBar.classList.toggle("hidden", !open);
+    document.body.classList.toggle("has-tts-bar", open);
+    if (!open) stopTts();
+  }
+
+  syncPdfToolbarState();
+  let toolbarResizeObserver = null;
+  if (typeof ResizeObserver !== "undefined" && readerToolbarEl) {
+    toolbarResizeObserver = new ResizeObserver(syncToolbarHeight);
+    toolbarResizeObserver.observe(readerToolbarEl);
+  }
+  const onWindowResize = () => {
+    syncToolbarHeight();
+    if (tocBackdropEl && window.innerWidth > 1080) {
+      tocBackdropEl.classList.add("hidden");
+    }
+  };
+  window.addEventListener("resize", onWindowResize);
 
   function syncThemeDots() {
     const cur = document.body.getAttribute("data-theme") || "day";
@@ -373,15 +551,10 @@ export async function renderReaderView(container, app, bookId, queryParams) {
       const glossaryHit = res.glossary_match;
       const isKnown = Boolean(res.is_known);
       const isSaved = Boolean(savedRec) || Boolean(localLevel);
-      const examTags = res.exam_tags || [];
-      const engineLabel =
-        res.engine === "local_dict"
-          ? "本地离线词典 · 0ms"
-          : res.engine === "youdao_dict"
-          ? `有道词典 · 简体${res.cached ? " · 缓存" : ""}`
-          : res.engine === "free_cn"
-          ? `在线简体翻译${res.cached ? " · 缓存" : ""}`
-          : `${res.engine}${res.cached ? " · 缓存" : ""}`;
+      const examTags = splitTags(res.exam_tags || []);
+      const engineLabel = formatEngineLabel(res.engine, res.cached);
+      const cleanMeaning = formatDictMeaning(res.context_meaning || res.translation, res.pos);
+      const cleanBaseTrans = formatDictMeaning(res.translation, res.pos);
 
       const ocrFixHtml = res.ocr_corrected_from
         ? `<div class="ocr-fix-banner">🔍 已自动纠正扫描错字：<code>${escapeHtml(res.ocr_corrected_from)}</code> → <strong>${escapeHtml(res.word)}</strong></div>`
@@ -444,10 +617,10 @@ export async function renderReaderView(container, app, bookId, queryParams) {
         }
 
         ${glossaryHtml}
-        <div class="word-popover-meaning">${escapeHtml(res.context_meaning || res.translation)}</div>
+        <div class="word-popover-meaning">${escapeHtml(cleanMeaning)}</div>
         ${
-          res.translation && res.context_meaning && res.translation !== res.context_meaning
-            ? `<div style="font-size:12.5px;color:var(--text-muted);">基本义：${escapeHtml(res.translation)}</div>`
+          cleanBaseTrans && cleanMeaning && cleanBaseTrans !== cleanMeaning
+            ? `<div style="font-size:12.5px;color:var(--text-muted);">基本义：${escapeHtml(cleanBaseTrans)}</div>`
             : ""
         }
         ${res.tip ? `<div class="word-popover-tip">${escapeHtml(res.tip)}</div>` : ""}
@@ -691,7 +864,7 @@ export async function renderReaderView(container, app, bookId, queryParams) {
         ${gHitsHtml}
         ${hasGrammar ? `<div style="font-size:12.5px;color:var(--text-secondary);line-height:1.55;">💡 ${escapeHtml(res.grammar_notes)}</div>` : ""}
         <div class="inline-sent-actions">
-          <span style="font-size:11px;color:var(--text-muted);">${escapeHtml(res.engine)}${res.cached ? " · 缓存" : ""}</span>
+          <span style="font-size:11px;color:var(--text-muted);">${escapeHtml(formatEngineLabel(res.engine, res.cached))}</span>
           <div class="inline-sent-btn-group">
             <button type="button" class="btn btn-sm btn-ghost" data-ic-speak>🔊 朗读</button>
             <button type="button" class="btn btn-sm btn-primary" data-ic-save>★ 收藏例句</button>
@@ -758,7 +931,7 @@ export async function renderReaderView(container, app, bookId, queryParams) {
   }
 
   // ============== 右侧/底部句译解析栏 ==============
-  async function handleSentenceTranslate({ text, sentenceIndex = 0 }) {
+  async function handleSentenceTranslate({ text, sentenceIndex = 0, rect = null }) {
     const cleanText = String(text || "").trim();
     if (!cleanText) return;
     closeWordPopover();
@@ -806,7 +979,7 @@ export async function renderReaderView(container, app, bookId, queryParams) {
         <div>
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
             <span class="inspector-section-label" style="margin:0;">译文 (${escapeHtml(targetLang)})</span>
-            <span style="font-size:11px;color:var(--text-muted);">${escapeHtml(res.engine)}${res.cached ? " · 缓存" : ""}</span>
+            <span style="font-size:11px;color:var(--text-muted);">${escapeHtml(formatEngineLabel(res.engine, res.cached))}</span>
           </div>
           <div class="inspector-translation">${escapeHtml(res.translation)}</div>
         </div>
@@ -824,8 +997,72 @@ export async function renderReaderView(container, app, bookId, queryParams) {
           <input type="text" id="ins-tags-input" class="input" placeholder="例如：好句, 语法重点" />
         </div>
 
-        <button class="btn btn-primary" id="ins-save-sentence" style="width:100%;">★ 加入重点例句库</button>
+        <div style="display:flex;flex-direction:column;gap:8px;">
+          <button class="btn btn-primary" id="ins-save-sentence" style="width:100%;">★ 加入重点例句库</button>
+          <div class="ins-highlight-row">
+            <div class="hl-dots" id="ins-hl-colors" title="选择批注高亮颜色">
+              <button type="button" class="hl-dot-btn dot-amber active" data-hl-color="amber" aria-label="黄色"></button>
+              <button type="button" class="hl-dot-btn dot-green" data-hl-color="green" aria-label="绿色"></button>
+              <button type="button" class="hl-dot-btn dot-blue" data-hl-color="blue" aria-label="蓝色"></button>
+            </div>
+            <button type="button" class="btn btn-sm btn-secondary" id="ins-save-highlight" style="flex:1;">🖍 存为高亮批注</button>
+          </div>
+        </div>
       `;
+
+      let pickedHlColor = "amber";
+      inspectorBodyEl.querySelector("#ins-hl-colors")?.addEventListener("click", (ev) => {
+        const b = ev.target.closest("[data-hl-color]");
+        if (!b) return;
+        pickedHlColor = b.getAttribute("data-hl-color");
+        inspectorBodyEl.querySelectorAll("#ins-hl-colors .hl-dot-btn").forEach((el) => {
+          el.classList.toggle("active", el === b);
+        });
+      });
+
+      inspectorBodyEl.querySelector("#ins-save-highlight")?.addEventListener("click", async (ev) => {
+        if (!app.user) {
+          showToast("请先登录账号后再保存高亮批注", "info");
+          app.openAuthModal("login");
+          return;
+        }
+        const btn = ev.currentTarget;
+        btn.disabled = true;
+        try {
+          const chapMeta = state.chapters[state.chapterIndex];
+          const pageNum = (chapMeta && chapMeta.page_number) || state.chapterIndex + 1;
+          await api.createBookmark(state.book.id, {
+            chapter_index: state.chapterIndex,
+            page_number: isPdf ? pageNum : 0,
+            kind: "highlight",
+            quote: cleanText,
+            note: inspectorBodyEl.querySelector("#ins-note-input")?.value?.trim() || res.translation || "",
+            color: pickedHlColor,
+            rect_json: rect ? JSON.stringify(rect) : "",
+          });
+          await refreshBookmarks();
+          if (isPdf && state.pdfViewMode === "original" && rect) {
+            // 立即在原版 PDF 页面上叠加新荧光高亮
+            const overlay = stageEl.querySelector("#pdf-overlay-layer");
+            if (overlay) {
+              const div = document.createElement("div");
+              div.className = `pdf-highlight-rect hl-${pickedHlColor}`;
+              div.style.left = `${(rect.x0 * 100).toFixed(3)}%`;
+              div.style.top = `${(rect.y0 * 100).toFixed(3)}%`;
+              div.style.width = `${Math.max((rect.x1 - rect.x0) * 100, 1).toFixed(3)}%`;
+              div.style.height = `${Math.max((rect.y1 - rect.y0) * 100, 1).toFixed(3)}%`;
+              div.title = cleanText;
+              overlay.prepend(div);
+            }
+          }
+          btn.textContent = "✓ 已存为高亮批注";
+          showToast("已保存为高亮批注（可在左侧「书签」栏随时回跳）", "success");
+        } catch (err) {
+          showToast(err.message, "error");
+        } finally {
+          btn.disabled = false;
+        }
+      });
 
       inspectorBodyEl.querySelector("#ins-speak-btn")?.addEventListener("click", () => {
         speakText(cleanText, state.book.source_lang || "en");
@@ -891,21 +1128,26 @@ export async function renderReaderView(container, app, bookId, queryParams) {
     }
 
     if (isPdf && state.pdfViewMode === "original" && state.jumpSentence === null) {
+      syncPdfToolbarState();
       const chapMeta = state.chapters[chapterIdx];
       const pageNum = (chapMeta && chapMeta.page_number) || chapterIdx + 1;
+      const pageHighlights = state.bookmarks.filter(
+        (b) => b.kind === "highlight" && Number(b.chapter_index) === chapterIdx && b.rect_json
+      );
       state.pdfCleanup = await renderPdfOriginalPage({
         container: stageEl,
         bookId: state.book.id,
         pageNumber: pageNum,
+        totalPages: state.chapters.length,
         savedWordLevels: state.savedWordLevels,
-        onWordClick: (info) => {
-          if (state.clickMode === "sentence") {
-            handleSentenceTranslate({ text: info.contextSentence || info.word, sentenceIndex: info.sentenceIndex });
-          } else {
-            handleWordClick(info);
+        pageHighlights,
+        onWordClick: (info) => handleWordClick(info),
+        onBlockTranslate: handleSentenceTranslate,
+        onPageChange: (targetIdx) => {
+          if (targetIdx >= 0 && targetIdx < state.chapters.length && targetIdx !== state.chapterIndex) {
+            loadChapter(targetIdx);
           }
         },
-        onBlockTranslate: handleSentenceTranslate,
       });
       // 同时静默拉取章节句子用于听读播放条
       api.getChapter(state.book.id, chapterIdx).then((ch) => {
@@ -915,6 +1157,8 @@ export async function renderReaderView(container, app, bookId, queryParams) {
       window.scrollTo({ top: 0, behavior: "smooth" });
       return;
     }
+
+    syncPdfToolbarState();
 
     stageEl.innerHTML = `<div class="reader-paper"><div class="empty-state">正在加载章节正文...</div></div>`;
     try {
@@ -952,7 +1196,16 @@ export async function renderReaderView(container, app, bookId, queryParams) {
 
   function renderFlowChapter(chapter) {
     const blurCls = state.blurMode ? " is-blurred" : "";
-    const paragraphsHtml = (chapter.paragraphs || [])
+    const normTitle = String(chapter.title || "").replace(/\s+/g, " ").trim().toLowerCase();
+    const filteredParas = (chapter.paragraphs || []).filter((p, idx) => {
+      // 消除第一章/各章首段 heading 与顶部大标题完全重复的问题
+      if (idx === 0 && p.type === "heading") {
+        const pNorm = String(p.text || "").replace(/\s+/g, " ").trim().toLowerCase();
+        if (pNorm && pNorm === normTitle) return false;
+      }
+      return true;
+    });
+    const paragraphsHtml = filteredParas
       .map((p) => {
         const isHead = p.type === "heading";
         const sentsHtml = (p.sentences || [])
@@ -1053,8 +1306,7 @@ export async function renderReaderView(container, app, bookId, queryParams) {
         e.stopPropagation();
         const sIdx = Number(speakBtn.getAttribute("data-speak-sent"));
         const pos = state.tts.sentences.findIndex((s) => s.index === sIdx);
-        ttsBar.classList.remove("hidden");
-        state.tts.open = true;
+        setTtsBarOpen(true);
         speakSentenceAt(pos >= 0 ? pos : 0);
         return;
       }
@@ -1207,16 +1459,53 @@ export async function renderReaderView(container, app, bookId, queryParams) {
     selChangeTimer = setTimeout(() => onMouseUp(), 180);
   };
 
+  const onKeyDown = (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const active = document.activeElement;
+    const tag = active?.tagName || "";
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || active?.isContentEditable) {
+      return;
+    }
+    if (e.key === "Escape") {
+      closeWordPopover();
+      appearanceDrop?.classList.add("hidden");
+      moreDrop?.classList.add("hidden");
+      if (window.innerWidth <= 1080) setTocOpen(false);
+      return;
+    }
+    if (document.querySelector(".modal-backdrop:not(.hidden)")) return;
+    if (e.key === "ArrowLeft" && state.chapterIndex > 0) {
+      e.preventDefault();
+      loadChapter(state.chapterIndex - 1);
+    } else if (e.key === "ArrowRight" && state.chapterIndex < state.chapters.length - 1) {
+      e.preventDefault();
+      loadChapter(state.chapterIndex + 1);
+    }
+  };
+
   document.addEventListener("mouseup", onMouseUp);
   document.addEventListener("touchend", onSelectionChange, { passive: true });
   document.addEventListener("selectionchange", onSelectionChange);
   document.addEventListener("click", onDocClick);
+  document.addEventListener("keydown", onKeyDown);
   window.addEventListener("scroll", onScrollProgress, { passive: true });
+
+  // 阅读时长活跃心跳（每 30 秒静默上报一次，累计每日阅读时长与打卡）
+  const readingPingTimer = app.user
+    ? setInterval(() => {
+        if (document.visibilityState === "visible") {
+          api.pingReadingTime(30).catch(() => {});
+        }
+      }, 30000)
+    : null;
 
   app.setCleanup(() => {
     stopTts();
+    document.body.classList.remove("has-tts-bar");
+    if (readingPingTimer) clearInterval(readingPingTimer);
     clearTimeout(state.scrollSaveTimer);
     clearTimeout(selChangeTimer);
+    toolbarResizeObserver?.disconnect();
     if (typeof state.pdfCleanup === "function") {
       state.pdfCleanup();
       state.pdfCleanup = null;
@@ -1225,7 +1514,9 @@ export async function renderReaderView(container, app, bookId, queryParams) {
     document.removeEventListener("touchend", onSelectionChange);
     document.removeEventListener("selectionchange", onSelectionChange);
     document.removeEventListener("click", onDocClick);
+    document.removeEventListener("keydown", onKeyDown);
     window.removeEventListener("scroll", onScrollProgress);
+    window.removeEventListener("resize", onWindowResize);
   });
 
   // ============== 本章考纲难词预习抽屉 ==============
@@ -1262,11 +1553,11 @@ export async function renderReaderView(container, app, bookId, queryParams) {
                             <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
                               <strong style="color:var(--primary);font-size:15px;">${escapeHtml(it.word)}</strong>
                               ${it.phonetic ? `<span class="vocab-phonetic">${escapeHtml(it.phonetic)}</span>` : ""}
-                              ${it.exam_tags.map((t) => `<span class="exam-tag">${escapeHtml(t)}</span>`).join("")}
-                              <span style="font-size:11.5px;color:var(--text-muted);">出现 ${it.count} 次</span>
-                              ${it.is_saved ? `<span class="badge badge-public">已在生词本</span>` : ""}
-                            </div>
-                            <div style="font-size:13px;margin-top:3px;">${escapeHtml(it.translation)}</div>
+                                ${splitTags(it.exam_tags).map((t) => `<span class="exam-tag">${escapeHtml(t)}</span>`).join("")}
+                                <span style="font-size:11.5px;color:var(--text-muted);">出现 ${it.count} 次</span>
+                                ${it.is_saved ? `<span class="badge badge-public">已在生词本</span>` : ""}
+                              </div>
+                              <div style="font-size:13px;margin-top:3px;">${escapeHtml(formatDictMeaning(it.translation, it.pos))}</div>
                           </div>
                         </label>
                       `
@@ -1380,7 +1671,48 @@ export async function renderReaderView(container, app, bookId, queryParams) {
     showToast(state.clickMode === "sentence" ? "已切换为「点句模式」：直接点击句子即可原地翻译" : "已切换为「点词模式」：点词查词，右键句子翻译", "info");
   });
 
-  container.querySelector("#btn-toggle-toc").addEventListener("click", () => tocEl.classList.toggle("collapsed"));
+  container.querySelector("#btn-toggle-toc").addEventListener("click", () => {
+    setTocOpen(tocEl.classList.contains("collapsed"));
+  });
+  container.querySelector("#btn-close-toc")?.addEventListener("click", () => setTocOpen(false));
+  tocBackdropEl?.addEventListener("click", () => setTocOpen(false));
+  container.querySelector("#toc-tabs")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-toc-tab]");
+    if (!btn) return;
+    state.tocTab = btn.getAttribute("data-toc-tab");
+    container.querySelectorAll("#toc-tabs .toc-tab-btn").forEach((b) => b.classList.toggle("active", b === btn));
+    tocListEl?.classList.toggle("hidden", state.tocTab !== "chapters");
+    bookmarkPanelEl?.classList.toggle("hidden", state.tocTab !== "bookmarks");
+  });
+  container.querySelector("#btn-bm-add-current")?.addEventListener("click", addQuickPageBookmark);
+  container.querySelector("#btn-add-page-bookmark")?.addEventListener("click", () => {
+    moreDrop?.classList.add("hidden");
+    addQuickPageBookmark();
+  });
+  bookmarkListEl?.addEventListener("click", async (e) => {
+    const delBtn = e.target.closest("[data-bm-del]");
+    if (delBtn) {
+      e.stopPropagation();
+      const bmId = delBtn.getAttribute("data-bm-del");
+      try {
+        await api.deleteBookmark(state.book.id, bmId);
+        await refreshBookmarks();
+        if (isPdf && state.pdfViewMode === "original") {
+          await loadChapter(state.chapterIndex);
+        }
+        showToast("已删除书签", "info");
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+      return;
+    }
+    const item = e.target.closest("[data-bm-jump]");
+    if (item) {
+      const targetIdx = Number(item.getAttribute("data-bm-jump"));
+      if (window.innerWidth <= 1080) setTocOpen(false);
+      loadChapter(targetIdx);
+    }
+  });
   container.querySelector("#btn-toggle-inspector").addEventListener("click", () => {
     moreDrop?.classList.add("hidden");
     inspectorEl.classList.toggle("collapsed");
@@ -1440,7 +1772,10 @@ export async function renderReaderView(container, app, bookId, queryParams) {
 
   container.querySelector("#toc-list").addEventListener("click", (e) => {
     const btn = e.target.closest("[data-toc-idx]");
-    if (btn) loadChapter(Number(btn.getAttribute("data-toc-idx")));
+    if (btn) {
+      if (window.innerWidth <= 1080) setTocOpen(false);
+      loadChapter(Number(btn.getAttribute("data-toc-idx")));
+    }
   });
 
   container.querySelector("#btn-prev-chap").addEventListener("click", () => {
@@ -1458,7 +1793,7 @@ export async function renderReaderView(container, app, bookId, queryParams) {
 
     if (isPdf && state.bilingualMode && state.pdfViewMode === "original") {
       state.pdfViewMode = "reflow";
-      if (pdfModeBtn) pdfModeBtn.textContent = "PDF 原版";
+      syncPdfToolbarState();
       await loadChapter(state.chapterIndex);
       return;
     }
@@ -1484,9 +1819,7 @@ export async function renderReaderView(container, app, bookId, queryParams) {
 
   // 逐句连读播放条绑定
   container.querySelector("#btn-toggle-tts").addEventListener("click", () => {
-    state.tts.open = !state.tts.open;
-    ttsBar.classList.toggle("hidden", !state.tts.open);
-    if (!state.tts.open) stopTts();
+    setTtsBarOpen(!state.tts.open);
   });
 
   ttsPlayBtn.addEventListener("click", () => {
@@ -1504,9 +1837,7 @@ export async function renderReaderView(container, app, bookId, queryParams) {
     if (state.tts.playing) speakSentenceAt(state.tts.index);
   });
   container.querySelector("#tts-close").addEventListener("click", () => {
-    stopTts();
-    state.tts.open = false;
-    ttsBar.classList.add("hidden");
+    setTtsBarOpen(false);
   });
 
   // 单章预翻译缓存
@@ -1548,7 +1879,7 @@ export async function renderReaderView(container, app, bookId, queryParams) {
   if (pdfModeBtn) {
     pdfModeBtn.addEventListener("click", async () => {
       state.pdfViewMode = state.pdfViewMode === "original" ? "reflow" : "original";
-      pdfModeBtn.textContent = state.pdfViewMode === "original" ? "切换流式双语" : "切回 PDF 原版";
+      syncPdfToolbarState();
       await loadChapter(state.chapterIndex);
     });
   }

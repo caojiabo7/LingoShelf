@@ -563,6 +563,93 @@ def parse_epub(file_path: Path, default_title: str) -> ParsedBook:
     )
 
 
+def _truncate_at_word_boundary(text: str, max_len: int = 32) -> str:
+    """按英文词边界温和截断标题，避免将完整单词截断在半截。"""
+    s = normalize_whitespace(text)
+    if len(s) <= max_len:
+        return s
+    cut = s[:max_len]
+    # 若刚好落在英文单词内部，退回到上一个空格
+    if max_len < len(s) and s[max_len - 1].isalnum() and s[max_len].isalnum():
+        last_space = cut.rfind(" ")
+        if last_space >= max_len // 2:
+            cut = cut[:last_space]
+    return cut.rstrip(" ,;:-") + "…"
+
+
+_PDF_LIST_START_RE = re.compile(
+    r"^(?:[①②③④⑤⑥⑦⑧⑨⑩•●▪■◆◇]|(?:\(?\d{1,2}[.)、]\s+)|(?:Chapter|Unit|Section|Part|Lesson)\b)",
+    re.IGNORECASE,
+)
+_PDF_SENTENCE_END_RE = re.compile(r"(?:[.!?:;。！？：；][\"'”’)\]]*)$")
+
+
+def _ends_with_strong_sentence_punct(text: str) -> bool:
+    """判断文本末尾是否为真正的句末标点（排除常见英文缩写）。"""
+    s = text.strip()
+    if not s or not _PDF_SENTENCE_END_RE.search(s):
+        return False
+    m = re.search(r"([A-Za-z.]+)\.$", s)
+    if m and (m.group(0).lower() in ABBREVIATIONS or len(m.group(1)) == 1):
+        return False
+    return True
+
+
+def _merge_pdf_text_blocks(raw_entries: list[dict[str, Any]]) -> list[tuple[str, str]]:
+    """将 PDF 中被视觉硬换行切碎的同一自然段合并回连贯段落。"""
+    merged_entries: list[dict[str, Any]] = []
+
+    for cur in raw_entries:
+        text = cur["text"]
+        if not text:
+            continue
+        if not merged_entries:
+            is_head = len(text) <= 72 and not _ends_with_strong_sentence_punct(text) and not text.endswith((",", ";"))
+            merged_entries.append({**cur, "type": "heading" if is_head else "paragraph"})
+            continue
+
+        prev = merged_entries[-1]
+        line_h = max(prev["line_h"], cur["line_h"], 11.0)
+        gap_y = cur["y0"] - prev["y1"]
+        same_column = gap_y >= -line_h * 0.8 and gap_y <= line_h * 2.1
+
+        starts_list = bool(_PDF_LIST_START_RE.match(text))
+        starts_lower = bool(re.match(r"^[a-z,;)\]]", text))
+        prev_ends_hyphen = prev["text"].endswith("-")
+        prev_sentence_done = _ends_with_strong_sentence_punct(prev["text"])
+        indented_new_para = (cur["x0"] - prev["x0"]) > line_h * 1.15
+        tight_gap = gap_y <= line_h * 0.72
+
+        should_merge = False
+        if same_column and not starts_list:
+            if prev_ends_hyphen:
+                should_merge = True
+            elif starts_lower:
+                should_merge = True
+            elif not prev_sentence_done and prev["type"] != "heading":
+                should_merge = True
+            elif not prev_sentence_done and prev["type"] == "heading" and (len(prev["text"]) >= 48 or prev["text"].endswith(",")):
+                should_merge = True
+            elif tight_gap and not indented_new_para and prev["type"] != "heading" and len(prev["text"]) >= 48:
+                should_merge = True
+
+        if should_merge:
+            if prev["type"] == "heading":
+                prev["type"] = "paragraph"
+            if prev_ends_hyphen and re.match(r"^[A-Za-z]", text):
+                prev["text"] = prev["text"][:-1] + text
+            else:
+                prev["text"] = normalize_whitespace(prev["text"] + " " + text)
+            prev["x0"] = min(prev["x0"], cur["x0"])
+            prev["x1"] = max(prev["x1"], cur["x1"])
+            prev["y1"] = max(prev["y1"], cur["y1"])
+            prev["line_h"] = (prev["line_h"] + cur["line_h"]) / 2.0
+        else:
+            merged_entries.append({**cur, "type": "paragraph"})
+
+    return [(e["type"], e["text"]) for e in merged_entries]
+
+
 def parse_pdf(file_path: Path, default_title: str) -> ParsedBook:
     """使用 PyMuPDF 解析 PDF 电子书，生成首页封面并逐页提取段落与句子。"""
     doc = fitz.open(str(file_path))
@@ -582,34 +669,47 @@ def parse_pdf(file_path: Path, default_title: str) -> ParsedBook:
         chapters: list[ParsedChapter] = []
         total_words = 0
 
+        from backend.services.ocr_repair import repair_ocr_line_text
+
         for page_idx in range(len(doc)):
             page = doc[page_idx]
             blocks = page.get_text("blocks")
             # 按从上到下、从左到右排序
             blocks.sort(key=lambda b: (round(b[1], 1), round(b[0], 1)))
 
-            items: list[tuple[str, str]] = []
+            raw_entries: list[dict[str, Any]] = []
             for block in blocks:
                 if len(block) < 7 or block[6] != 0:  # 仅处理文本块
                     continue
                 raw_block = str(block[4]).strip()
                 if not raw_block:
                     continue
+                line_cnt = max(1, len([ln for ln in raw_block.splitlines() if ln.strip()]))
+                line_h = max(8.0, (float(block[3]) - float(block[1])) / line_cnt)
                 # 合并连字符断词、块内软换行并自动修复扫描双层 PDF 的 OCR 断词
                 raw_block = re.sub(r"-\s*\n\s*", "", raw_block)
                 merged = normalize_whitespace(raw_block.replace("\n", " "))
                 if not merged:
                     continue
-                from backend.services.ocr_repair import repair_ocr_line_text
                 merged = repair_ocr_line_text(merged)
-                # 简单启发式识别短标题
-                is_heading = len(merged) <= 85 and not merged.endswith((".", "。", ",", ";")) and len(items) == 0
-                items.append(("heading" if is_heading else "paragraph", merged))
+                raw_entries.append(
+                    {
+                        "x0": float(block[0]),
+                        "y0": float(block[1]),
+                        "x1": float(block[2]),
+                        "y1": float(block[3]),
+                        "line_h": line_h,
+                        "text": merged,
+                    }
+                )
 
+            items = _merge_pdf_text_blocks(raw_entries)
             paragraphs, words = build_paragraphs_structure(items)
             total_words += words
             first_heading = next((p["text"] for p in paragraphs if p["type"] == "heading"), "")
-            page_title = f"第 {page_idx + 1} 页" + (f" · {first_heading[:32]}" if first_heading else "")
+            page_title = f"第 {page_idx + 1} 页" + (
+                f" · {_truncate_at_word_boundary(first_heading, 32)}" if first_heading else ""
+            )
             chapters.append(
                 ParsedChapter(
                     chapter_index=page_idx,
@@ -619,7 +719,7 @@ def parse_pdf(file_path: Path, default_title: str) -> ParsedBook:
                 )
             )
 
-        description = subject or f"PDF 文档，共 {len(doc)} 页，约 {total_words} 词。支持原版文本层划词与流式双语切换。"
+        description = subject or f"PDF 文档，共 {len(doc)} 页，约 {total_words} 词。支持原版文本层划词与流式阅读切换。"
         return ParsedBook(
             title=title,
             author=author,

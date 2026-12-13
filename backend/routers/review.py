@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date, timedelta
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -12,6 +13,35 @@ from backend.services.auth_service import require_user
 from backend.services.sm2 import compute_sm2
 
 router = APIRouter(prefix="/api/review", tags=["review"])
+
+
+def record_study_activity(
+    conn,
+    user_id: int,
+    *,
+    reading_seconds: int = 0,
+    review_count: int = 0,
+    vocab_added: int = 0,
+    study_date: Optional[str] = None,
+) -> None:
+    """累计当日学习打卡指标（阅读时长 / 复习次数 / 收录生词数）。"""
+    day_str = study_date or date.today().isoformat()
+    conn.execute(
+        """
+        INSERT INTO study_daily_logs (user_id, study_date, reading_seconds, review_count, vocab_added, updated_at)
+        VALUES (?, ?, ?, ?, ?, datetime('now'))
+        ON CONFLICT(user_id, study_date) DO UPDATE SET
+            reading_seconds = study_daily_logs.reading_seconds + excluded.reading_seconds,
+            review_count = study_daily_logs.review_count + excluded.review_count,
+            vocab_added = study_daily_logs.vocab_added + excluded.vocab_added,
+            updated_at = datetime('now')
+        """,
+        (user_id, day_str, max(0, int(reading_seconds)), max(0, int(review_count)), max(0, int(vocab_added))),
+    )
+
+
+class StudyPingPayload(BaseModel):
+    seconds: int = Field(30, ge=5, le=120)
 
 
 class ReviewSubmitPayload(BaseModel):
@@ -152,6 +182,7 @@ def submit_review(payload: ReviewSubmitPayload, user: dict = Depends(require_use
                 user["id"],
             ),
         )
+        record_study_activity(conn, user["id"], review_count=1)
 
     return {
         "ok": True,
@@ -159,4 +190,104 @@ def submit_review(payload: ReviewSubmitPayload, user: dict = Depends(require_use
         "interval_days": result.interval_days,
         "ease_factor": result.ease_factor,
         "next_review_at": result.next_review_at,
+    }
+
+
+@router.post("/ping")
+def ping_reading_time(payload: StudyPingPayload, user: dict = Depends(require_user)) -> dict:
+    """阅读器轻量心跳：记录活跃阅读时长（单次封顶 120 秒）。"""
+    with get_db() as conn:
+        record_study_activity(conn, user["id"], reading_seconds=payload.seconds)
+    return {"ok": True}
+
+
+@router.get("/stats")
+def get_study_stats(user: dict = Depends(require_user)) -> dict:
+    """获取学习数据看板：连续打卡天数、阅读时长、词汇掌握分布与近 30 天热力图。"""
+    uid = user["id"]
+    today = date.today()
+    today_str = today.isoformat()
+    start_30 = (today - timedelta(days=29)).isoformat()
+
+    with get_db() as conn:
+        vocab_new = conn.execute(
+            "SELECT COUNT(*) AS c FROM vocab_items WHERE user_id = ? AND repetitions <= 1", (uid,)
+        ).fetchone()["c"]
+        vocab_learning = conn.execute(
+            "SELECT COUNT(*) AS c FROM vocab_items WHERE user_id = ? AND repetitions = 2", (uid,)
+        ).fetchone()["c"]
+        vocab_mastered = conn.execute(
+            "SELECT COUNT(*) AS c FROM vocab_items WHERE user_id = ? AND repetitions >= 3", (uid,)
+        ).fetchone()["c"]
+        known_count = conn.execute("SELECT COUNT(*) AS c FROM known_words WHERE user_id = ?", (uid,)).fetchone()["c"]
+        sentence_total = conn.execute("SELECT COUNT(*) AS c FROM sentence_items WHERE user_id = ?", (uid,)).fetchone()["c"]
+        bookmark_total = conn.execute("SELECT COUNT(*) AS c FROM bookmarks WHERE user_id = ?", (uid,)).fetchone()["c"]
+
+        all_logs = conn.execute(
+            """
+            SELECT study_date, reading_seconds, review_count, vocab_added
+            FROM study_daily_logs
+            WHERE user_id = ?
+            ORDER BY study_date DESC
+            """,
+            (uid,),
+        ).fetchall()
+
+    log_map = {r["study_date"]: dict(r) for r in all_logs}
+    active_dates = {
+        d
+        for d, row in log_map.items()
+        if (row["reading_seconds"] > 0 or row["review_count"] > 0 or row["vocab_added"] > 0)
+    }
+
+    # 计算连续打卡天数（若今日尚未打卡，允许从昨日顺延统计不断档）
+    streak = 0
+    cursor = today if today_str in active_dates else (today - timedelta(days=1))
+    while cursor.isoformat() in active_dates:
+        streak += 1
+        cursor -= timedelta(days=1)
+
+    total_reading_seconds = sum(int(r["reading_seconds"] or 0) for r in all_logs)
+    total_reviews = sum(int(r["review_count"] or 0) for r in all_logs)
+    today_row = log_map.get(today_str, {"reading_seconds": 0, "review_count": 0, "vocab_added": 0})
+
+    heatmap: list[dict] = []
+    for offset in range(29, -1, -1):
+        d_str = (today - timedelta(days=offset)).isoformat()
+        row = log_map.get(d_str)
+        r_sec = int(row["reading_seconds"]) if row else 0
+        rev = int(row["review_count"]) if row else 0
+        v_add = int(row["vocab_added"]) if row else 0
+        r_min = round(r_sec / 60.0, 1)
+        score = int(r_min) + rev * 2 + v_add * 2
+        level = 0 if score == 0 else (1 if score < 6 else (2 if score < 16 else (3 if score < 30 else 4)))
+        heatmap.append(
+            {
+                "date": d_str,
+                "reading_minutes": r_min,
+                "reviews": rev,
+                "vocab_added": v_add,
+                "level": level,
+            }
+        )
+
+    return {
+        "streak_days": streak,
+        "total_active_days": len(active_dates),
+        "total_reading_minutes": round(total_reading_seconds / 60.0, 1),
+        "today_reading_minutes": round(int(today_row["reading_seconds"]) / 60.0, 1),
+        "today_reviews": int(today_row["review_count"]),
+        "today_vocab_added": int(today_row["vocab_added"]),
+        "total_reviews": total_reviews,
+        "vocab_distribution": {
+            "new": vocab_new,
+            "learning": vocab_learning,
+            "mastered": vocab_mastered,
+            "known": known_count,
+        },
+        "sentence_total": sentence_total,
+        "bookmark_total": bookmark_total,
+        "heatmap": heatmap,
+        "range_start": start_30,
+        "range_end": today_str,
     }

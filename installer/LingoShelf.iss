@@ -1,7 +1,7 @@
 ; LingoShelf Windows 标准安装向导脚本（Inno Setup 6）
 
 #define MyAppName "LingoShelf"
-#define MyAppVersion "1.1.4"
+#define MyAppVersion "1.2.0"
 #define MyAppPublisher "LingoShelf"
 #define MyAppExeName "LingoShelf.exe"
 

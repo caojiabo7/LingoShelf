@@ -2,7 +2,7 @@
  * LingoShelf PWA Service Worker：缓存核心静态外壳，支持手机/平板安装为全屏独立 App。
  */
 
-const CACHE_NAME = "lingoshelf-shell-v4";
+const CACHE_NAME = "lingoshelf-shell-v5";
 const SHELL_ASSETS = [
   "/",
   "/manifest.webmanifest",

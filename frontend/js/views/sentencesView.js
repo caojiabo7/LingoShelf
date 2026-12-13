@@ -3,7 +3,7 @@
  */
 
 import { api, isOfflineMode, showToast } from "../api.js";
-import { closeModal, escapeHtml, formatShortDate, openModal, speakText } from "../utils.js";
+import { closeModal, escapeHtml, formatShortDate, openModal, speakText, splitTags } from "../utils.js";
 
 export async function renderSentencesView(container, app) {
   if (!app.user) {
@@ -149,7 +149,7 @@ export async function renderSentencesView(container, app) {
                       </button>`
                     : ""
                 }
-                ${item.tags ? `<span class="badge">🏷 ${escapeHtml(item.tags)}</span>` : ""}
+                ${splitTags(item.tags).map((t) => `<span class="exam-tag">${escapeHtml(t)}</span>`).join("")}
               </div>
               <span>已复习 ${item.repetitions} 次 · 下次复习 ${formatShortDate(item.next_review_at)}</span>
             </div>

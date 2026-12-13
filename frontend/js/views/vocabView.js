@@ -3,7 +3,7 @@
  */
 
 import { api, isOfflineMode, showToast } from "../api.js";
-import { closeModal, escapeHtml, formatShortDate, openModal, speakText } from "../utils.js";
+import { closeModal, escapeHtml, formatDictMeaning, formatShortDate, openModal, speakText, splitTags } from "../utils.js";
 
 export async function renderVocabView(container, app) {
   if (!app.user) {
@@ -129,18 +129,18 @@ export async function renderVocabView(container, app) {
           (item) => `
           <article class="study-card" data-id="${item.id}">
             <div class="study-card-top">
-              <div>
+              <div class="study-card-main">
                 <div class="vocab-word-head">
                   <span class="vocab-word-title">${escapeHtml(item.word)}</span>
                   ${item.phonetic ? `<span class="vocab-phonetic">${escapeHtml(item.phonetic)}</span>` : ""}
                   ${item.pos ? `<span class="badge">${escapeHtml(item.pos)}</span>` : ""}
                   <button class="icon-btn" data-speak-id="${item.id}" title="发音">🔊</button>
                 </div>
-                <div style="margin-top:4px;font-size:14.5px;font-weight:500;">
-                  ${escapeHtml(item.context_meaning || item.translation || "—")}
+                <div class="vocab-meaning-text">
+                  ${escapeHtml(formatDictMeaning(item.context_meaning || item.translation, item.pos) || "—")}
                 </div>
               </div>
-              <div style="display:flex;gap:6px;flex-shrink:0;">
+              <div class="study-card-actions">
                 <button class="btn btn-sm btn-ghost" data-conc-word="${escapeHtml(item.lemma || item.word)}" title="查看该词在书架所有书里的真实原句">🔍 例句</button>
                 <button class="btn btn-sm btn-secondary" data-edit-id="${item.id}">编辑</button>
                 <button class="btn btn-sm btn-danger" data-del-id="${item.id}">删除</button>
@@ -151,7 +151,7 @@ export async function renderVocabView(container, app) {
             ${item.note ? `<div style="font-size:13px;color:var(--text-secondary);">笔记：${escapeHtml(item.note)}</div>` : ""}
 
             <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:12px;color:var(--text-muted);">
-              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                 ${
                   item.book_id
                     ? `<button class="source-link" data-jump-book="${item.book_id}" data-jump-ch="${item.chapter_index}" data-jump-sent="${item.sentence_index}">
@@ -159,7 +159,7 @@ export async function renderVocabView(container, app) {
                       </button>`
                     : ""
                 }
-                ${item.tags ? `<span class="badge">🏷 ${escapeHtml(item.tags)}</span>` : ""}
+                ${splitTags(item.tags).map((t) => `<span class="exam-tag">${escapeHtml(t)}</span>`).join("")}
               </div>
               <span>已复习 ${item.repetitions} 次 · 下次复习 ${formatShortDate(item.next_review_at)}</span>
             </div>

@@ -54,19 +54,25 @@ const app = {
   },
 
   async refreshDueBadge() {
-    const badge = document.getElementById("nav-due-badge");
-    if (!badge) return;
+    const badges = [
+      document.getElementById("nav-due-badge"),
+      document.getElementById("mobile-due-badge"),
+    ].filter(Boolean);
+    if (badges.length === 0) return;
     if (!this.user) {
-      badge.classList.add("hidden");
+      badges.forEach((b) => b.classList.add("hidden"));
       return;
     }
     try {
       const summary = await api.getReviewSummary();
       const due = summary.total_due || 0;
-      badge.textContent = String(due);
-      badge.classList.toggle("hidden", due <= 0);
+      const text = due > 99 ? "99+" : String(due);
+      badges.forEach((b) => {
+        b.textContent = text;
+        b.classList.toggle("hidden", due <= 0);
+      });
     } catch {
-      badge.classList.add("hidden");
+      badges.forEach((b) => b.classList.add("hidden"));
     }
   },
 
@@ -170,18 +176,21 @@ async function handleRoute() {
   const mainEl = document.getElementById("app-main");
   const rawHash = window.location.hash || "#/";
   const [pathPart, queryPart] = rawHash.slice(1).split("?");
-  const path = pathPart || "/";
+  const path = (pathPart || "/").trim().toLowerCase();
   const queryParams = new URLSearchParams(queryPart || "");
 
   // 更新顶栏与手机端底部 Tab 激活状态
   let activeNav = "library";
-  if (path.startsWith("/vocab")) activeNav = "vocab";
-  else if (path.startsWith("/sentences")) activeNav = "sentences";
-  else if (path.startsWith("/review")) activeNav = "review";
-  else if (path.startsWith("/settings")) activeNav = "settings";
+  if (path === "/vocab" || path.startsWith("/vocab/")) activeNav = "vocab";
+  else if (path === "/sentences" || path.startsWith("/sentences/")) activeNav = "sentences";
+  else if (path === "/review" || path.startsWith("/review/")) activeNav = "review";
+  else if (path === "/settings" || path.startsWith("/settings/")) activeNav = "settings";
 
   document.querySelectorAll(".nav-link, .mobile-tab").forEach((a) => {
-    a.classList.toggle("active", a.getAttribute("data-nav") === activeNav);
+    const matched = a.getAttribute("data-nav") === activeNav;
+    a.classList.toggle("active", matched);
+    if (matched) a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
   });
 
   // 阅读器页面自动隐藏手机底部 Tab 以获得更大阅读视野

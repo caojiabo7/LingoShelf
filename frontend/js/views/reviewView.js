@@ -3,7 +3,23 @@
  */
 
 import { api, showToast } from "../api.js";
-import { escapeHtml, speakText } from "../utils.js";
+import { escapeHtml, formatDictMeaning, renderStudyStatsHtml, speakText } from "../utils.js";
+
+function buildWordMatchRegex(word, lemma) {
+  const roots = Array.from(
+    new Set(
+      [word, lemma]
+        .map((s) => String(s || "").trim())
+        .filter((s) => s.length >= 2)
+    )
+  ).sort((a, b) => b.length - a.length);
+  if (roots.length === 0) return null;
+  const alts = roots.map((r) => {
+    const esc = r.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return /^[A-Za-z-]+$/.test(r) ? `\\b${esc}(?:s|es|ed|d|ing|er|est|ly)?\\b` : esc;
+  });
+  return new RegExp(`(${alts.join("|")})`, "gi");
+}
 
 export async function renderReviewView(container, app) {
   if (!app.user) {
@@ -27,6 +43,7 @@ export async function renderReviewView(container, app) {
     queue: [],
     currentIdx: 0,
     revealed: false,
+    showContextHint: false,
     completedCount: 0,
   };
 
@@ -35,10 +52,10 @@ export async function renderReviewView(container, app) {
       <div class="page-header">
         <div>
           <h1>SM-2 闪卡复习</h1>
-          <span style="font-size:13px;color:var(--text-muted);">快捷键：翻卡模式按空格翻面，数字键 1 / 2 / 3 / 4 评分；听音拼写模式按回车校验</span>
+          <span class="desktop-only" style="font-size:13px;color:var(--text-muted);">快捷键：翻卡模式按空格翻面，数字键 1 / 2 / 3 / 4 评分；听音拼写模式按回车校验</span>
         </div>
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-          <div class="view-toggle" id="rev-mode-toggle">
+          <div class="view-toggle view-toggle-strong" id="rev-mode-toggle">
             <button type="button" class="view-toggle-btn active" data-smode="flashcard">🃏 看词翻卡</button>
             <button type="button" class="view-toggle-btn" data-smode="spelling">⌨️ 听音拼写</button>
           </div>
@@ -48,18 +65,33 @@ export async function renderReviewView(container, app) {
             <option value="sentence">仅复习重点例句</option>
           </select>
           <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;">
-            <input type="checkbox" id="rev-upcoming" /> 包含未到期卡片（提前练）
+            <input type="checkbox" id="rev-upcoming" /> 包含未到期卡片
           </label>
         </div>
       </div>
 
-      <div class="stats-grid" id="rev-stats"></div>
+      <div class="stats-grid review-stats-grid" id="rev-stats"></div>
       <div class="flashcard-stage" id="rev-stage"></div>
+      <section class="card" id="rev-dashboard-wrap" style="margin-top:22px;">
+        <h3 style="margin:0 0 12px;">📊 学习数据统计与打卡看板</h3>
+        <div id="rev-dashboard-body" style="font-size:13px;color:var(--text-muted);">正在加载学习统计...</div>
+      </section>
     </div>
   `;
 
   const statsEl = container.querySelector("#rev-stats");
   const stageEl = container.querySelector("#rev-stage");
+  const dashBodyEl = container.querySelector("#rev-dashboard-body");
+
+  async function refreshDashboard() {
+    if (!dashBodyEl) return;
+    try {
+      const st = await api.getStudyStats();
+      dashBodyEl.innerHTML = renderStudyStatsHtml(st);
+    } catch {
+      dashBodyEl.innerHTML = `<div style="font-size:13px;color:var(--text-muted);">暂无法读取学习统计</div>`;
+    }
+  }
 
   async function refreshAll() {
     try {
@@ -79,23 +111,25 @@ export async function renderReviewView(container, app) {
         </div>
         <div class="stat-tile">
           <div class="stat-value">${summary.vocab_total}</div>
-          <div class="stat-label">生词本总数 (已掌握 ${summary.vocab_mastered})</div>
+          <div class="stat-label">生词总数<span class="desktop-only"> (已掌握 ${summary.vocab_mastered})</span></div>
         </div>
         <div class="stat-tile">
           <div class="stat-value">${summary.sentence_total}</div>
-          <div class="stat-label">重点例句总数 (已掌握 ${summary.sentence_mastered})</div>
+          <div class="stat-label">例句总数<span class="desktop-only"> (已掌握 ${summary.sentence_mastered})</span></div>
         </div>
         <div class="stat-tile">
           <div class="stat-value">${state.completedCount}</div>
-          <div class="stat-label">本轮已完成</div>
+          <div class="stat-label">本轮完成</div>
         </div>
       `;
 
       state.queue = queueRes.items || [];
       state.currentIdx = 0;
       state.revealed = false;
+      state.showContextHint = false;
       renderCard();
       app.refreshDueBadge();
+      refreshDashboard();
     } catch (err) {
       stageEl.innerHTML = `<div class="empty-state">加载复习队列失败：${escapeHtml(err.message)}</div>`;
     }
@@ -125,14 +159,18 @@ export async function renderReviewView(container, app) {
     const isVocab = card.item_type === "vocab";
     const progressText = `第 ${state.currentIdx + 1} / ${state.queue.length} 张 · ${isVocab ? "生词卡" : "例句卡"}`;
 
-    // 若为生词且有原句，构造挖空语境提示
+    // 构造挖空语境提示与翻面高亮原句（匹配原词及屈折变化，防止正面直接泄题）
+    const matchRe = isVocab ? buildWordMatchRegex(card.word, card.lemma) : null;
     let clozeHint = "";
+    let highlightedSentenceHtml = "";
     if (isVocab && card.source_sentence) {
-      const escapedWord = card.word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const masked = card.source_sentence.replace(new RegExp(escapedWord, "gi"), "______");
+      const masked = matchRe ? card.source_sentence.replace(matchRe, "______") : card.source_sentence;
       clozeHint = `<blockquote class="quote-block" style="margin-top:12px;">${escapeHtml(masked)}</blockquote>`;
+      const escSent = escapeHtml(card.source_sentence);
+      highlightedSentenceHtml = matchRe ? escSent.replace(matchRe, "<mark>$1</mark>") : escSent;
     }
 
+    const cleanMeaning = isVocab ? formatDictMeaning(card.context_meaning || card.translation, card.pos) : "";
     const isSpellingMode = state.studyMode === "spelling" && isVocab && !state.revealed;
 
     const frontHtml = isVocab
@@ -143,14 +181,14 @@ export async function renderReviewView(container, app) {
           </div>
           <div style="text-align:center;font-size:16px;font-weight:600;color:var(--text-primary);margin-top:8px;">
             ${card.pos ? `<span class="badge" style="margin-right:6px;">${escapeHtml(card.pos)}</span>` : ""}
-            ${escapeHtml(card.context_meaning || card.translation || "请根据发音拼写单词")}
+            ${escapeHtml(cleanMeaning || "请根据发音拼写单词")}
           </div>
           ${clozeHint}
           <form class="spelling-box" id="spelling-form">
-            <input type="text" id="spelling-input" class="input spelling-input" placeholder="输入英文单词后按回车..." autocomplete="off" spellcheck="false" autofocus />
+            <input type="text" id="spelling-input" class="input spelling-input" placeholder="输入英文单词后校验..." autocomplete="off" spellcheck="false" autofocus />
             <div class="spelling-feedback" id="spelling-feedback"></div>
             <div style="display:flex;gap:8px;">
-              <button type="submit" class="btn btn-primary">校验拼写 (Enter)</button>
+              <button type="submit" class="btn btn-primary">校验拼写<span class="desktop-only"> (Enter)</span></button>
               <button type="button" class="btn btn-ghost" id="fc-reveal">不会，看答案</button>
             </div>
           </form>
@@ -162,7 +200,15 @@ export async function renderReviewView(container, app) {
             ${card.pos ? `<span class="badge" style="margin-left:6px;">${escapeHtml(card.pos)}</span>` : ""}
             <button class="icon-btn" id="fc-speak" title="朗读发音">🔊</button>
           </div>
-          ${clozeHint}
+          ${
+            !state.revealed && clozeHint
+              ? state.showContextHint
+                ? clozeHint
+                : `<div style="text-align:center;margin-top:12px;">
+                    <button type="button" class="btn btn-sm btn-ghost" id="fc-toggle-hint">💡 查看挖空语境提示</button>
+                  </div>`
+              : ""
+          }
         `
       : `
         <div class="flashcard-front-sentence">${escapeHtml(card.original_text)}</div>
@@ -174,9 +220,9 @@ export async function renderReviewView(container, app) {
     const answerHtml = isVocab
       ? `
         <div style="font-size:18px;font-weight:700;color:var(--primary);">
-          ${escapeHtml(card.context_meaning || card.translation || "—")}
+          ${escapeHtml(cleanMeaning || "—")}
         </div>
-        ${card.source_sentence ? `<blockquote class="quote-block">${escapeHtml(card.source_sentence)}</blockquote>` : ""}
+        ${highlightedSentenceHtml ? `<blockquote class="quote-block review-answer-quote">${highlightedSentenceHtml}</blockquote>` : ""}
         ${card.note ? `<div style="font-size:13.5px;color:var(--text-secondary);">笔记：${escapeHtml(card.note)}</div>` : ""}
       `
       : `
@@ -188,7 +234,7 @@ export async function renderReviewView(container, app) {
 
     stageEl.innerHTML = `
       <div class="flashcard">
-        <div style="display:flex;justify-content:space-between;align-items:center;font-size:12.5px;color:var(--text-muted);">
+        <div style="display:flex;justify-content:space-between;align-items:center;font-size:12.5px;color:var(--text-muted);gap:8px;flex-wrap:wrap;">
           <span>${progressText}</span>
           <span>${card.book_title ? `出处：《${escapeHtml(card.book_title)}》` : ""}</span>
         </div>
@@ -212,12 +258,17 @@ export async function renderReviewView(container, app) {
             ? ""
             : `
               <div style="text-align:center;margin-top:24px;">
-                <button class="btn btn-primary" id="fc-reveal" style="min-width:200px;height:42px;">显示答案 (空格键)</button>
+                <button class="btn btn-primary" id="fc-reveal" style="min-width:200px;height:42px;">显示答案<span class="desktop-only"> (空格键)</span></button>
               </div>
             `
         }
       </div>
     `;
+
+    stageEl.querySelector("#fc-toggle-hint")?.addEventListener("click", () => {
+      state.showContextHint = true;
+      renderCard();
+    });
 
     stageEl.querySelector("#fc-speak")?.addEventListener("click", () => {
       speakText(isVocab ? card.word : card.original_text, "en", isVocab ? card.audio_url || "" : "");
@@ -272,12 +323,14 @@ export async function renderReviewView(container, app) {
       state.completedCount += 1;
       state.currentIdx += 1;
       state.revealed = false;
+      state.showContextHint = false;
       showToast(
         rating === 1 ? "已记为忘记，稍后再次巩固" : `已记录！下次复习间隔 ${res.interval_days} 天`,
         "success"
       );
       renderCard();
       app.refreshDueBadge();
+      refreshDashboard();
     } catch (err) {
       showToast(err.message, "error");
     }
@@ -311,6 +364,7 @@ export async function renderReviewView(container, app) {
       refreshAll();
     } else {
       state.revealed = false;
+      state.showContextHint = false;
       renderCard();
     }
   });

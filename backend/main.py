@@ -10,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 
 from backend import config
 from backend.db.database import init_db
-from backend.routers import auth, books, glossary, review, sentences, translate, vocab
+from backend.routers import auth, books, glossary, review, sentences, sync, translate, vocab
 from backend.services.local_dict import ensure_builtin_core_dict
 from backend.services.seed_service import ensure_seed_data
 
@@ -36,7 +36,7 @@ async def lifespan(_app: FastAPI):
 def create_app() -> FastAPI:
     app = FastAPI(
         title="LingoShelf - 外文电子书翻译学习平台",
-        version="1.0.0",
+        version="1.2.0",
         lifespan=lifespan,
     )
 
@@ -48,6 +48,7 @@ def create_app() -> FastAPI:
     app.include_router(sentences.router)
     app.include_router(review.router)
     app.include_router(glossary.router)
+    app.include_router(sync.router)
 
     # 挂载前端静态资源（零 CDN 依赖）
     if config.FRONTEND_DIR.exists():

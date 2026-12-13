@@ -245,6 +245,8 @@ def upsert_vocab(payload: VocabCreatePayload, user: dict = Depends(require_user)
             "SELECT * FROM vocab_items WHERE user_id = ? AND lemma = ? AND target_lang = ?",
             (user["id"], lemma, payload.target_lang.strip() or "zh-CN"),
         ).fetchone()
+        from backend.routers.review import record_study_activity
+        record_study_activity(conn, user["id"], vocab_added=1)
 
     return {"item": dict(row)}
 

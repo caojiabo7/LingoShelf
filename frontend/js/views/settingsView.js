@@ -13,22 +13,95 @@ const LLM_PRESETS = [
 ];
 
 export async function renderSettingsView(container, app) {
+  const languages = app.meta?.languages || [];
+  const currentTheme = document.body.getAttribute("data-theme") || "day";
+
   if (!app.user) {
     container.innerHTML = `
       <div class="page-container">
-        <div class="empty-state">
-          <h2 style="margin:0 0 8px;">登录以配置个性化翻译引擎与语言偏好</h2>
-          <p style="margin:0 0 18px;">游客模式下可直接使用默认免费翻译与词典；登录后可绑定自己的 DeepSeek / OpenAI / Ollama 等大模型获取语境精准解析。</p>
-          <button class="btn btn-primary" id="set-login-btn">立即登录 / 注册</button>
+        <div class="page-header">
+          <div>
+            <h1>外观与学习设置</h1>
+            <span style="font-size:13px;color:var(--text-muted);">游客模式可直接切换本地阅读主题与默认翻译语言，登录后可解锁大模型精译与专属术语库</span>
+          </div>
+          <button class="btn btn-sm btn-primary" id="set-login-top-btn">登录 / 注册</button>
+        </div>
+
+        <div class="settings-grid">
+          <section class="card">
+            <h3 style="margin:0 0 12px;">🎨 本地阅读外观与偏好</h3>
+            <div class="form-group">
+              <label>全局界面与阅读主题</label>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button type="button" class="btn btn-sm ${currentTheme === "day" ? "btn-primary" : "btn-secondary"}" data-theme-pick="day">日间白</button>
+                <button type="button" class="btn btn-sm ${currentTheme === "sepia" ? "btn-primary" : "btn-secondary"}" data-theme-pick="sepia">护眼纸张</button>
+                <button type="button" class="btn btn-sm ${currentTheme === "night" ? "btn-primary" : "btn-secondary"}" data-theme-pick="night">暗夜模式</button>
+              </div>
+            </div>
+            <div class="form-group" style="margin-top:16px;">
+              <label>默认翻译目标语言</label>
+              <select id="guest-target-lang" class="select">
+                ${languages
+                  .map(
+                    (l) =>
+                      `<option value="${escapeHtml(l.code)}" ${l.code === app.targetLang ? "selected" : ""}>${escapeHtml(l.name)}</option>`
+                  )
+                  .join("")}
+              </select>
+            </div>
+            <hr style="border:none;border-top:1px solid var(--border-color);margin:18px 0;" />
+            <div>
+              <h4 style="margin:0 0 6px;">本地离线英汉词典（0ms 秒查）</h4>
+              <p id="dict-status-text" style="margin:0;font-size:13px;color:var(--text-muted);">正在检测本地词典状态...</p>
+            </div>
+          </section>
+
+          <section class="card">
+            <h3 style="margin:0 0 8px;">✨ 登录后解锁更多进阶能力</h3>
+            <p style="margin:0 0 14px;font-size:13.5px;color:var(--text-secondary);line-height:1.7;">
+              当前为游客预览态，你已可直接免费阅读公共书库与 0ms 点词查词。登录账号后还可：
+            </p>
+            <ul style="margin:0 0 18px;padding-left:20px;font-size:13.5px;color:var(--text-secondary);line-height:1.8;">
+              <li>导入自己的 EPUB / PDF / Markdown / TXT 电子书与外刊文章</li>
+              <li>收录生词与重点例句，使用 SM-2 闪卡间隔复习</li>
+              <li>配置 DeepSeek / OpenAI / Gemini / Ollama 等大模型语境精译</li>
+              <li>维护个人学科专业术语库（Glossary）</li>
+            </ul>
+            <button class="btn btn-primary" id="set-login-btn">立即登录 / 注册</button>
+          </section>
         </div>
       </div>
     `;
-    container.querySelector("#set-login-btn").addEventListener("click", () => app.openAuthModal("login"));
+
+    const syncGuestThemeBtns = () => {
+      const cur = document.body.getAttribute("data-theme") || "day";
+      container.querySelectorAll("[data-theme-pick]").forEach((btn) => {
+        const active = btn.getAttribute("data-theme-pick") === cur;
+        btn.classList.toggle("btn-primary", active);
+        btn.classList.toggle("btn-secondary", !active);
+      });
+    };
+    container.querySelectorAll("[data-theme-pick]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        app.setTheme(btn.getAttribute("data-theme-pick"));
+        syncGuestThemeBtns();
+        showToast("已切换主题", "info");
+      });
+    });
+    container.querySelector("#guest-target-lang")?.addEventListener("change", (e) => {
+      app.setTargetLang(e.target.value, false);
+      showToast("已切换默认目标翻译语言", "info");
+    });
+    container.querySelector("#set-login-btn")?.addEventListener("click", () => app.openAuthModal("login"));
+    container.querySelector("#set-login-top-btn")?.addEventListener("click", () => app.openAuthModal("login"));
+    api.getDictStatus().then((st) => {
+      const el = container.querySelector("#dict-status-text");
+      if (el) el.textContent = `当前本地词库共 ${st.total_words.toLocaleString()} 个词条（含 ${st.exam_tagged_words.toLocaleString()} 个考纲标注词）。`;
+    }).catch(() => {});
     return;
   }
 
   const user = app.user;
-  const languages = app.meta?.languages || [];
   const llm = user.llm_config || {};
   const offline = isOfflineMode();
 
@@ -141,10 +214,10 @@ export async function renderSettingsView(container, app) {
 
           <div class="form-group">
             <label>全局界面与阅读主题</label>
-            <div style="display:flex;gap:8px;">
-              <button type="button" class="btn btn-sm btn-secondary" data-theme-pick="day">日间白</button>
-              <button type="button" class="btn btn-sm btn-secondary" data-theme-pick="sepia">护眼纸张</button>
-              <button type="button" class="btn btn-sm btn-secondary" data-theme-pick="night">暗夜模式</button>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-sm ${currentTheme === "day" ? "btn-primary" : "btn-secondary"}" data-theme-pick="day">日间白</button>
+              <button type="button" class="btn btn-sm ${currentTheme === "sepia" ? "btn-primary" : "btn-secondary"}" data-theme-pick="sepia">护眼纸张</button>
+              <button type="button" class="btn btn-sm ${currentTheme === "night" ? "btn-primary" : "btn-secondary"}" data-theme-pick="night">暗夜模式</button>
             </div>
           </div>
 
@@ -171,6 +244,78 @@ export async function renderSettingsView(container, app) {
           </div>
         </section>
       </div>
+
+      <section class="card" style="margin-top:20px;">
+        <h3 style="margin:0 0 6px;">☁️ 跨端数据同步（WebDAV 云盘 &amp; 同 Wi-Fi 局域网直连）</h3>
+        <p style="margin:0 0 14px;font-size:13px;color:var(--text-muted);">
+          采用<strong>无损智能合并</strong>策略同步生词本、重点例句、阅读进度、书签批注、术语库与每日打卡记录（按书名自动跨设备对齐，绝不覆盖丢失记录）。
+        </p>
+
+        <div class="sync-two-col">
+          <div class="sync-panel">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+              <strong>方式一：标准 WebDAV 云同步</strong>
+              <button type="button" class="pill" id="btn-webdav-jianguoyun">填入坚果云模板</button>
+            </div>
+            <form id="webdav-form">
+              <div class="form-group">
+                <label>WebDAV 目录地址</label>
+                <input type="url" name="url" id="webdav-url" class="input" placeholder="如 https://dav.jianguoyun.com/dav/LingoShelf" />
+              </div>
+              <div class="form-row">
+                <div class="form-group">
+                  <label>账号 / 邮箱</label>
+                  <input type="text" name="username" id="webdav-username" class="input" placeholder="name@example.com" />
+                </div>
+                <div class="form-group">
+                  <label>应用专用密码 <span id="webdav-pwd-mask" style="font-weight:400;color:var(--text-muted);"></span></label>
+                  <input type="password" name="password" id="webdav-password" class="input" placeholder="留空保留已存密码" autocomplete="off" />
+                </div>
+              </div>
+              <div class="form-group">
+                <label>同步文件名</label>
+                <input type="text" name="remote_path" id="webdav-remote-path" class="input" value="lingoshelf_sync_v1.json" />
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button type="submit" class="btn btn-sm btn-secondary">保存 WebDAV 配置</button>
+                <button type="button" class="btn btn-sm btn-primary" id="btn-run-webdav-sync">☁️ 立即双向合并同步</button>
+              </div>
+              <div id="webdav-sync-status" style="margin-top:8px;font-size:12.5px;color:var(--text-muted);"></div>
+            </form>
+          </div>
+
+          <div class="sync-panel">
+            <strong style="display:block;margin-bottom:8px;">方式二：同 Wi-Fi 局域网配对直连（免网盘）</strong>
+            ${
+              offline
+                ? `
+                  <p style="margin:0 0 10px;font-size:12.5px;color:var(--text-secondary);line-height:1.6;">
+                    在电脑端 LingoShelf「设置 → 跨端同步」点击生成 6 位配对码，然后在下方输入电脑局域网地址与配对码，即可免网盘一键双向合并。
+                  </p>
+                  <form id="lan-sync-form">
+                    <div class="form-group">
+                      <label>电脑端局域网地址</label>
+                      <input type="url" name="lan_url" id="lan-peer-url" class="input" placeholder="例如 http://192.168.1.8:8000" value="${escapeHtml(localStorage.getItem("lingoshelf_last_lan_url") || "")}" required />
+                    </div>
+                    <div class="form-group">
+                      <label>电脑端 6 位配对码</label>
+                      <input type="text" name="code" id="lan-pair-code-input" class="input" maxlength="6" pattern="\\d{6}" placeholder="输入 6 位数字配对码" required />
+                    </div>
+                    <button type="submit" class="btn btn-sm btn-primary" id="btn-lan-sync-now">⚡ 与电脑双向合并同步</button>
+                    <div id="lan-sync-status" style="margin-top:8px;font-size:12.5px;color:var(--text-muted);"></div>
+                  </form>
+                `
+                : `
+                  <p style="margin:0 0 10px;font-size:12.5px;color:var(--text-secondary);line-height:1.6;">
+                    当手机/平板离线版 App 与当前电脑处于同一 Wi-Fi 时，点击下方生成一次性 6 位配对码（5 分钟有效），在手机端输入即可免第三方网盘直连合并学习记录。
+                  </p>
+                  <button type="button" class="btn btn-sm btn-primary" id="btn-gen-lan-pair">🔗 生成 6 位局域网配对码</button>
+                  <div id="lan-pair-result" class="lan-pair-box hidden"></div>
+                `
+            }
+          </div>
+        </div>
+      </section>
 
       <section class="card" style="margin-top:20px;">
         <h3 style="margin:0 0 6px;">🔬 个人专业术语库（Glossary）</h3>
@@ -305,6 +450,12 @@ export async function renderSettingsView(container, app) {
   container.querySelectorAll("[data-theme-pick]").forEach((btn) => {
     btn.addEventListener("click", () => {
       app.setTheme(btn.getAttribute("data-theme-pick"));
+      const cur = document.body.getAttribute("data-theme") || "day";
+      container.querySelectorAll("[data-theme-pick]").forEach((b) => {
+        const active = b.getAttribute("data-theme-pick") === cur;
+        b.classList.toggle("btn-primary", active);
+        b.classList.toggle("btn-secondary", !active);
+      });
       showToast("已切换主题", "info");
     });
   });
@@ -357,6 +508,125 @@ export async function renderSettingsView(container, app) {
   });
   container.querySelector("#btn-desktop-quit")?.addEventListener("click", () => {
     app.shutdownDesktopApp();
+  });
+
+  // 加载与绑定跨端同步（WebDAV + 同 Wi-Fi 局域网配对）
+  api.getWebDavConfig().then((cfg) => {
+    const uEl = container.querySelector("#webdav-url");
+    const nEl = container.querySelector("#webdav-username");
+    const pEl = container.querySelector("#webdav-remote-path");
+    const mEl = container.querySelector("#webdav-pwd-mask");
+    if (uEl) uEl.value = cfg.url || "";
+    if (nEl) nEl.value = cfg.username || "";
+    if (pEl) pEl.value = cfg.remote_path || "lingoshelf_sync_v1.json";
+    if (mEl && cfg.has_password) mEl.textContent = `(已存 ${cfg.password_masked})`;
+  }).catch(() => {});
+
+  container.querySelector("#btn-webdav-jianguoyun")?.addEventListener("click", () => {
+    const uEl = container.querySelector("#webdav-url");
+    if (uEl) uEl.value = "https://dav.jianguoyun.com/dav/LingoShelf";
+    showToast("已填入坚果云 WebDAV 地址，请填写账号与坚果云「应用密码」", "info");
+  });
+
+  container.querySelector("#webdav-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.currentTarget);
+    try {
+      const saved = await api.saveWebDavConfig({
+        url: String(fd.get("url") || "").trim(),
+        username: String(fd.get("username") || "").trim(),
+        password: String(fd.get("password") || "").trim(),
+        remote_path: String(fd.get("remote_path") || "lingoshelf_sync_v1.json").trim(),
+      });
+      const mEl = container.querySelector("#webdav-pwd-mask");
+      if (mEl && saved.has_password) mEl.textContent = `(已存 ${saved.password_masked})`;
+      const pwdInput = container.querySelector("#webdav-password");
+      if (pwdInput) pwdInput.value = "";
+      showToast("WebDAV 配置已加密保存", "success");
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  });
+
+  container.querySelector("#btn-run-webdav-sync")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    const statusEl = container.querySelector("#webdav-sync-status");
+    btn.disabled = true;
+    btn.textContent = "⏳ 同步合并中...";
+    if (statusEl) statusEl.textContent = "正在连接 WebDAV 拉取并合并云端学习记录...";
+    try {
+      const res = await api.syncWebDav();
+      const c = res.synced_counts || {};
+      const msg = `✓ 同步成功！云端最新共 ${c.vocab || 0} 生词 · ${c.sentences || 0} 例句 · ${c.bookmarks || 0} 书签 · ${c.study_logs || 0} 天打卡`;
+      if (statusEl) {
+        statusEl.style.color = "var(--success)";
+        statusEl.textContent = msg;
+      }
+      showToast("WebDAV 双向合并同步完成！", "success");
+      app.refreshDueBadge();
+    } catch (err) {
+      if (statusEl) {
+        statusEl.style.color = "var(--danger)";
+        statusEl.textContent = `同步失败：${err.message}`;
+      }
+      showToast(err.message, "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "☁️ 立即双向合并同步";
+    }
+  });
+
+  container.querySelector("#btn-gen-lan-pair")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    const box = container.querySelector("#lan-pair-result");
+    btn.disabled = true;
+    try {
+      const res = await api.createLanPairCode();
+      if (box) {
+        box.classList.remove("hidden");
+        box.innerHTML = `
+          <div style="font-size:12px;color:var(--text-muted);">电脑局域网地址：<code>${escapeHtml(res.lan_url)}</code></div>
+          <div class="lan-pair-code">${escapeHtml(res.code)}</div>
+          <div style="font-size:12px;color:var(--text-muted);">一次性有效 · ${Math.round((res.expires_in || 300) / 60)} 分钟内过期</div>
+        `;
+      }
+      showToast(`已生成 6 位局域网配对码：${res.code}`, "success");
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  container.querySelector("#lan-sync-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const btn = container.querySelector("#btn-lan-sync-now");
+    const statusEl = container.querySelector("#lan-sync-status");
+    const lanUrl = container.querySelector("#lan-peer-url")?.value?.trim() || "";
+    const code = container.querySelector("#lan-pair-code-input")?.value?.trim() || "";
+    if (lanUrl) localStorage.setItem("lingoshelf_last_lan_url", lanUrl);
+    btn.disabled = true;
+    btn.textContent = "⏳ 正在与电脑合并...";
+    try {
+      const res = await api.syncWithLanPeer(lanUrl, code);
+      const m = res.merged || {};
+      const msg = `✓ 双向同步成功！本机合入生词 ${m.vocab_merged || 0}、例句 ${m.sentences_merged || 0}、进度 ${m.progress_merged || 0}、书签 ${m.bookmarks_merged || 0}`;
+      if (statusEl) {
+        statusEl.style.color = "var(--success)";
+        statusEl.textContent = msg;
+      }
+      showToast("已与电脑完成局域网双向合并同步！", "success");
+      app.refreshDueBadge();
+    } catch (err) {
+      if (statusEl) {
+        statusEl.style.color = "var(--danger)";
+        statusEl.textContent = `同步失败：${err.message}`;
+      }
+      showToast(err.message, "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "⚡ 与电脑双向合并同步";
+    }
   });
 
   // 加载累计已知词汇量

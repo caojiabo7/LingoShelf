@@ -76,6 +76,24 @@ def decode_session_token(token: str) -> Optional[tuple[int, int]]:
         return None
 
 
+def encrypt_json_blob(data: dict[str, Any]) -> str:
+    """使用站点 Fernet 密钥加密任意 JSON 配置字典（如 WebDAV 凭证）。"""
+    raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
+    return _get_fernet().encrypt(raw).decode("utf-8")
+
+
+def decrypt_json_blob(encrypted: str) -> dict[str, Any]:
+    """解密由 encrypt_json_blob 加密的配置字典。"""
+    if not encrypted:
+        return {}
+    try:
+        raw = _get_fernet().decrypt(encrypted.encode("utf-8"))
+        val = json.loads(raw.decode("utf-8"))
+        return val if isinstance(val, dict) else {}
+    except (InvalidToken, ValueError, TypeError):
+        return {}
+
+
 def encrypt_llm_config(llm_cfg: dict[str, Any]) -> str:
     """加密用户的 LLM 配置字典。"""
     raw = json.dumps(llm_cfg, ensure_ascii=False).encode("utf-8")

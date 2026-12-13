@@ -150,3 +150,31 @@ CREATE TABLE IF NOT EXISTS known_words (
 
 CREATE INDEX IF NOT EXISTS idx_known_words_user ON known_words(user_id);
 
+CREATE TABLE IF NOT EXISTS bookmarks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+    chapter_index INTEGER NOT NULL DEFAULT 0,
+    page_number INTEGER NOT NULL DEFAULT 0,
+    kind TEXT NOT NULL DEFAULT 'bookmark' CHECK (kind IN ('bookmark', 'highlight')),
+    quote TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    color TEXT NOT NULL DEFAULT 'amber' CHECK (color IN ('amber', 'green', 'blue')),
+    rect_json TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_bookmarks_user_book ON bookmarks(user_id, book_id, chapter_index);
+
+CREATE TABLE IF NOT EXISTS study_daily_logs (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    study_date TEXT NOT NULL,
+    reading_seconds INTEGER NOT NULL DEFAULT 0,
+    review_count INTEGER NOT NULL DEFAULT 0,
+    vocab_added INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY(user_id, study_date)
+);
+
+CREATE INDEX IF NOT EXISTS idx_study_logs_user_date ON study_daily_logs(user_id, study_date);
+

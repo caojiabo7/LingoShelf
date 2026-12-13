@@ -6,8 +6,8 @@
  * - 拖拽上传电子书弹窗
  */
 
-import { api, showToast } from "../api.js";
-import { closeModal, escapeHtml, openModal } from "../utils.js";
+import { api, isOfflineMode, showToast } from "../api.js";
+import { closeModal, escapeHtml, openModal, renderStudyStatsHtml } from "../utils.js";
 
 export async function renderLibraryView(container, app) {
   const filterState = {
@@ -24,6 +24,7 @@ export async function renderLibraryView(container, app) {
   const languages = app.meta?.languages || [];
 
   const isLoggedIn = Boolean(app.user);
+  const offline = isOfflineMode();
 
   container.innerHTML = `
     <div class="page-container">
@@ -34,7 +35,7 @@ export async function renderLibraryView(container, app) {
         <section class="portal-hero">
           <div>
             <h1>探索外文原版书库，边读边译，沉淀词汇与例句</h1>
-            <p>支持自由导入 EPUB / Markdown / TXT / PDF 或直接粘贴外刊文章；内置 3 万+ 离线高频词典 0ms 秒查与考纲标注，支持防剧透双语精读、逐句连读与 SM-2 闪卡巩固。</p>
+            <p class="hero-desc">支持自由导入 EPUB / Markdown / TXT / PDF 或直接粘贴外刊文章；内置 3 万+ 离线高频词典 0ms 秒查与考纲标注，支持防剧透双语精读、逐句连读与 SM-2 闪卡巩固。</p>
           </div>
           <div class="hero-actions">
             <button class="btn btn-primary" id="btn-open-upload">+ 导入电子书 / 文章</button>
@@ -46,33 +47,47 @@ export async function renderLibraryView(container, app) {
 
       <div id="resume-strip-wrap"></div>
 
-      <section class="filter-panel">
-        <div class="filter-row">
-          <div class="pill-group" id="scope-pills">
-            <button class="pill active" data-scope="all">全部书库</button>
-            <button class="pill" data-scope="public">公共书库 <span id="cnt-public"></span></button>
-            <button class="pill" data-scope="private">我的书架 <span id="cnt-private"></span></button>
+      <section class="filter-panel" id="library-filter-panel">
+        <div class="filter-top-bar">
+          <div class="search-box library-search-main">
+            <input type="search" id="filter-search" class="input library-search-input" placeholder="搜索书名、作者或简介..." />
+            <button class="btn btn-secondary btn-sm" id="btn-search">搜索</button>
+            <button type="button" class="btn btn-secondary btn-sm mobile-only-inline" id="btn-toggle-mobile-filters" aria-expanded="false">筛选 ▾</button>
           </div>
-          <div class="search-box">
-            <select id="filter-format" class="select" style="height:36px;">
+          <div class="library-top-actions">
+            <select id="filter-format" class="select desktop-only" style="height:34px;">
               <option value="">全部格式</option>
               <option value="epub">EPUB</option>
               <option value="pdf">PDF</option>
               <option value="md">Markdown</option>
               <option value="txt">TXT</option>
             </select>
-            <input type="search" id="filter-search" class="input" style="width:200px;height:36px;" placeholder="搜索书名、作者或简介..." />
-            <button class="btn btn-secondary" id="btn-search">搜索</button>
-            <div class="view-toggle" id="library-view-toggle" title="切换书库展示模式">
+            <div class="view-toggle view-toggle-strong" id="library-view-toggle" title="切换书库展示模式">
               <button type="button" class="view-toggle-btn ${viewMode === "cards" ? "active" : ""}" data-view="cards">卡片</button>
               <button type="button" class="view-toggle-btn ${viewMode === "table" ? "active" : ""}" data-view="table">目录表</button>
             </div>
-            ${isLoggedIn ? `<button class="btn btn-primary" id="btn-open-upload">+ 导入 / 粘贴文章</button>` : ""}
+            ${isLoggedIn ? `<button class="btn btn-primary btn-sm" id="btn-open-upload">+ 导入</button>` : ""}
           </div>
         </div>
-        <div class="pill-group" id="category-pills">
-          <button class="pill active" data-category="">全部分类</button>
-          ${categories.map((c) => `<button class="pill" data-category="${escapeHtml(c)}">${escapeHtml(c)}</button>`).join("")}
+        <div class="filter-collapsible" id="library-filter-collapsible">
+          <div class="filter-row">
+            <div class="pill-group" id="scope-pills">
+              <button class="pill active" data-scope="all">全部书库</button>
+              ${offline ? "" : `<button class="pill" data-scope="public">公共书库 <span id="cnt-public"></span></button>`}
+              <button class="pill" data-scope="private">我的书架 <span id="cnt-private"></span></button>
+            </div>
+            <select id="filter-format-mobile" class="select mobile-only-inline" style="height:32px;font-size:12.5px;">
+              <option value="">全部格式</option>
+              <option value="epub">EPUB</option>
+              <option value="pdf">PDF</option>
+              <option value="md">Markdown</option>
+              <option value="txt">TXT</option>
+            </select>
+          </div>
+          <div class="pill-group" id="category-pills">
+            <button class="pill active" data-category="">全部分类</button>
+            ${categories.map((c) => `<button class="pill" data-category="${escapeHtml(c)}">${escapeHtml(c)}</button>`).join("")}
+          </div>
         </div>
       </section>
 
@@ -122,7 +137,7 @@ export async function renderLibraryView(container, app) {
     wrap.innerHTML = `
       <div class="resume-strip">
         <div class="resume-strip-main">${recentHtml}</div>
-        <div style="display:flex;align-items:center;gap:10px;">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <span style="font-size:13px;color:var(--text-secondary);">
             今日待复习：<strong style="color:${dueCount > 0 ? "var(--danger)" : "var(--success)"};">${dueCount}</strong> 张
           </span>
@@ -131,6 +146,7 @@ export async function renderLibraryView(container, app) {
               ? `<a href="#/review" class="btn btn-sm btn-secondary">去刷闪卡</a>`
               : ""
           }
+          <button type="button" class="btn btn-sm btn-ghost" id="btn-open-study-stats">📊 学习统计</button>
         </div>
       </div>
     `;
@@ -139,6 +155,16 @@ export async function renderLibraryView(container, app) {
       const bid = e.currentTarget.getAttribute("data-bid");
       const ch = e.currentTarget.getAttribute("data-ch");
       window.location.hash = `#/read/${bid}?ch=${ch}`;
+    });
+    wrap.querySelector("#btn-open-study-stats")?.addEventListener("click", async () => {
+      openModal("📊 学习数据统计与打卡看板", `<div class="empty-state">正在统计学习数据...</div>`, async (bodyEl) => {
+        try {
+          const st = await api.getStudyStats();
+          bodyEl.innerHTML = renderStudyStatsHtml(st);
+        } catch (err) {
+          bodyEl.innerHTML = `<div class="empty-state">加载统计失败：${escapeHtml(err.message)}</div>`;
+        }
+      });
     });
   }
 
@@ -209,7 +235,7 @@ export async function renderLibraryView(container, app) {
       return;
     }
 
-    const isAdmin = app.user.role === "admin";
+    const isAdmin = !offline && app.user.role === "admin";
     const metaFieldsHtml = `
       <div class="form-row">
         <div class="form-group">
@@ -232,13 +258,19 @@ export async function renderLibraryView(container, app) {
             ${languages.map((l) => `<option value="${escapeHtml(l.code)}" ${l.code === "en" ? "selected" : ""}>${escapeHtml(l.name)}</option>`).join("")}
           </select>
         </div>
-        <div class="form-group">
-          <label>可见范围</label>
-          <select name="visibility" class="select" ${isAdmin ? "" : "disabled"}>
-            <option value="private">个人书架（仅自己可见）</option>
-            ${isAdmin ? '<option value="public">公共书库（所有读者可见）</option>' : ""}
-          </select>
-        </div>
+        ${
+          offline
+            ? `<input type="hidden" name="visibility" value="private" />`
+            : `
+          <div class="form-group">
+            <label>可见范围</label>
+            <select name="visibility" class="select" ${isAdmin ? "" : "disabled"}>
+              <option value="private">个人书架（仅自己可见）</option>
+              ${isAdmin ? '<option value="public">公共书库（所有读者可见）</option>' : ""}
+            </select>
+          </div>
+        `
+        }
       </div>
     `;
 
@@ -399,7 +431,15 @@ export async function renderLibraryView(container, app) {
   }
 
   // 事件绑定
-  container.querySelector("#btn-open-upload").addEventListener("click", openUploadModal);
+  container.querySelector("#btn-open-upload")?.addEventListener("click", openUploadModal);
+
+  const mobileFilterBtn = container.querySelector("#btn-toggle-mobile-filters");
+  const filterCollapsible = container.querySelector("#library-filter-collapsible");
+  mobileFilterBtn?.addEventListener("click", () => {
+    const expanded = filterCollapsible.classList.toggle("is-open");
+    mobileFilterBtn.setAttribute("aria-expanded", String(expanded));
+    mobileFilterBtn.textContent = expanded ? "收起 ▴" : "筛选 ▾";
+  });
 
   container.querySelector("#library-view-toggle").addEventListener("click", (e) => {
     const btn = e.target.closest("[data-view]");
@@ -434,10 +474,16 @@ export async function renderLibraryView(container, app) {
     loadBooks();
   });
 
-  container.querySelector("#filter-format").addEventListener("change", (e) => {
-    filterState.format = e.target.value;
+  const formatDesktop = container.querySelector("#filter-format");
+  const formatMobile = container.querySelector("#filter-format-mobile");
+  const onFormatChange = (val) => {
+    filterState.format = val;
+    if (formatDesktop && formatDesktop.value !== val) formatDesktop.value = val;
+    if (formatMobile && formatMobile.value !== val) formatMobile.value = val;
     loadBooks();
-  });
+  };
+  formatDesktop?.addEventListener("change", (e) => onFormatChange(e.target.value));
+  formatMobile?.addEventListener("change", (e) => onFormatChange(e.target.value));
 
   const searchInput = container.querySelector("#filter-search");
   const triggerSearch = () => {
@@ -453,9 +499,11 @@ export async function renderLibraryView(container, app) {
 }
 
 function renderBookCard(book, user) {
-  const canDelete = user && (user.role === "admin" || user.id === book.owner_id);
+  // 首页书库防误触：公共书与非本人书隐藏直接删除按钮（管理员可在「设置 -> 公共书库管理」维护公共书）
+  const canDelete = Boolean(user && book.visibility !== "public" && (user.id === book.owner_id || isOfflineMode()));
+  const unit = book.format === "pdf" ? "页" : "章";
   const resumeChapter = book.progress ? book.progress.chapter_index : 0;
-  const readBtnLabel = book.progress ? `继续阅读 (第${resumeChapter + 1}节)` : "开始阅读";
+  const readBtnLabel = book.progress ? `继续阅读 (第${resumeChapter + 1}${unit})` : "开始阅读";
 
   return `
     <article class="book-card">
@@ -474,18 +522,18 @@ function renderBookCard(book, user) {
           <span class="badge ${book.visibility === "public" ? "badge-public" : "badge-private"}">
             ${book.visibility === "public" ? "公共" : "私有"}
           </span>
+          ${
+            canDelete
+              ? `<button class="icon-btn book-del-subtle" data-delete-book="${book.id}" data-title="${escapeHtml(book.title)}" title="删除此私有书籍" aria-label="删除此私有书籍">🗑</button>`
+              : ""
+          }
         </div>
         <h3 class="book-title" title="${escapeHtml(book.title)}">${escapeHtml(book.title)}</h3>
         <div class="book-author">${escapeHtml(book.author)}</div>
         <p class="book-desc">${escapeHtml(book.description || "暂无简介")}</p>
         <div class="book-footer">
-          <span class="book-stats">${book.total_chapters} ${book.format === "pdf" ? "页" : "章"} · ${book.word_count} 词</span>
+          <span class="book-stats">${book.total_chapters} ${unit} · ${book.word_count} 词</span>
           <div style="display:flex;gap:6px;">
-            ${
-              canDelete
-                ? `<button class="btn btn-sm btn-ghost" data-delete-book="${book.id}" data-title="${escapeHtml(book.title)}" title="删除">删除</button>`
-                : ""
-            }
             <button class="btn btn-sm btn-primary" data-open-book="${book.id}" data-chapter="${resumeChapter}">${readBtnLabel}</button>
           </div>
         </div>
@@ -501,28 +549,29 @@ function renderBooksTable(items, user) {
         <thead>
           <tr>
             <th>书名与简介</th>
-            <th>作者</th>
-            <th>分类 / 难度</th>
+            <th class="col-hide-mobile">作者</th>
+            <th class="col-hide-mobile">分类 / 难度</th>
             <th>格式</th>
-            <th>规模</th>
+            <th class="col-hide-mobile">规模</th>
             <th style="text-align:right;">操作</th>
           </tr>
         </thead>
         <tbody>
           ${items
             .map((book) => {
-              const canDelete = user && (user.role === "admin" || user.id === book.owner_id);
+              const canDelete = Boolean(user && book.visibility !== "public" && (user.id === book.owner_id || isOfflineMode()));
+              const unit = book.format === "pdf" ? "页" : "章";
               const resumeChapter = book.progress ? book.progress.chapter_index : 0;
               return `
                 <tr>
                   <td>
                     <div style="font-weight:700;">${escapeHtml(book.title)}</div>
-                    <div style="font-size:12px;color:var(--text-muted);max-width:420px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+                    <div class="books-table-desc">
                       ${escapeHtml(book.description || "—")}
                     </div>
                   </td>
-                  <td style="white-space:nowrap;color:var(--text-secondary);">${escapeHtml(book.author)}</td>
-                  <td style="white-space:nowrap;">
+                  <td class="col-hide-mobile" style="white-space:nowrap;color:var(--text-secondary);">${escapeHtml(book.author)}</td>
+                  <td class="col-hide-mobile" style="white-space:nowrap;">
                     <span class="badge">${escapeHtml(book.category)}</span>
                     <span class="badge">${escapeHtml(book.difficulty)}</span>
                   </td>
@@ -532,17 +581,17 @@ function renderBooksTable(items, user) {
                       ${book.visibility === "public" ? "公共" : "私有"}
                     </span>
                   </td>
-                  <td style="white-space:nowrap;color:var(--text-muted);font-size:12.5px;">
-                    ${book.total_chapters} ${book.format === "pdf" ? "页" : "章"} · ${book.word_count} 词
+                  <td class="col-hide-mobile" style="white-space:nowrap;color:var(--text-muted);font-size:12.5px;">
+                    ${book.total_chapters} ${unit} · ${book.word_count} 词
                   </td>
                   <td style="text-align:right;white-space:nowrap;">
                     ${
                       canDelete
-                        ? `<button class="btn btn-sm btn-ghost" data-delete-book="${book.id}" data-title="${escapeHtml(book.title)}">删除</button>`
+                        ? `<button class="icon-btn book-del-subtle" data-delete-book="${book.id}" data-title="${escapeHtml(book.title)}" title="删除此私有书籍" aria-label="删除此私有书籍">🗑</button>`
                         : ""
                     }
                     <button class="btn btn-sm btn-primary" data-open-book="${book.id}" data-chapter="${resumeChapter}">
-                      ${book.progress ? `续读(${resumeChapter + 1})` : "阅读"}
+                      ${book.progress ? `续读(第${resumeChapter + 1}${unit})` : "阅读"}
                     </button>
                   </td>
                 </tr>

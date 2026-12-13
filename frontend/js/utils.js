@@ -158,6 +158,74 @@ export function formatShortDate(isoStr) {
 }
 
 /**
+ * 将底层翻译引擎代号映射为面向读者的友好中文名称。
+ */
+export function formatEngineLabel(engine, cached = false) {
+  const raw = String(engine || "").trim().toLowerCase();
+  const map = {
+    local_dict: "本地离线词典 · 0ms",
+    youdao_dict: "有道词典 · 简体",
+    free_cn: "在线简体翻译",
+    free: "在线翻译",
+    mymemory: "在线翻译",
+    google: "在线翻译",
+    openai: "AI 语境精译",
+    llm: "AI 语境精译",
+    glossary: "专业术语库",
+    offline_fallback: "离线基础释义",
+  };
+  let label = map[raw] || (raw.startsWith("openai") || raw.startsWith("llm") ? "AI 语境精译" : "在线翻译");
+  if (cached && raw !== "local_dict") {
+    label += " · 缓存";
+  }
+  return label;
+}
+
+/**
+ * 清洗词典原始释义中的噪点（如孤立 s.、过密领域方括号、与独立词性徽章重复的前缀）。
+ */
+export function formatDictMeaning(rawText, pos = "") {
+  let s = String(rawText || "").replace(/\r?\n+/g, "；").trim();
+  if (!s) return "";
+  // 清理孤立的原始词典缩写 s. / pl. 残片
+  s = s.replace(/(^|[；;]\s*)s\.\s+/gi, "$1");
+  // 将常见简写词性标准化（例如 a. -> adj.）
+  s = s.replace(/(^|[；;]\s*)a\.\s+/g, "$1adj. ");
+  // 将生硬的方括号学科标记如 [化]、[医]、[计] 转为更温和的中文括号，且若开头仅剩噪点则清理
+  s = s.replace(/\[([^\]]{1,4})\]\s*/g, "（$1）");
+  // 若界面已独立展示词性徽章（如 n. / v.），去除释义开头完全重复的词性前缀
+  const cleanPos = String(pos || "").trim().replace(/\.$/, "");
+  if (cleanPos) {
+    const posRe = new RegExp(`^${cleanPos.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\.?\\s+`, "i");
+    s = s.replace(posRe, "");
+  }
+  s = s.replace(/\s{2,}/g, " ").replace(/；{2,}/g, "；").replace(/^[；;，,\s]+/, "").trim();
+  return s || String(rawText || "").trim();
+}
+
+/**
+ * 将逗号/分号拼接的标签字符串或数组拆分为去重后的独立标签列表。
+ */
+export function splitTags(tags) {
+  const arr = Array.isArray(tags) ? tags : [tags];
+  const out = [];
+  const seen = new Set();
+  for (const item of arr) {
+    String(item || "")
+      .split(/[,，;；]+/)
+      .map((t) => t.trim())
+      .filter(Boolean)
+      .forEach((t) => {
+        if (!seen.has(t)) {
+          seen.add(t);
+          out.push(t);
+        }
+      });
+  }
+  return out;
+}
+
+/**
  * 通用模态框开关工具。
  */
 export function openModal(title, bodyHtml, onMount) {
@@ -175,4 +243,68 @@ export function openModal(title, bodyHtml, onMount) {
 export function closeModal() {
   const backdrop = document.getElementById("modal-backdrop");
   if (backdrop) backdrop.classList.add("hidden");
+}
+
+/**
+ * 渲染学习数据统计与近 30 天打卡热力图（供闪卡页底部看板与首页统计弹窗复用）。
+ */
+export function renderStudyStatsHtml(stats) {
+  if (!stats) return `<div class="empty-state">暂无学习统计数据</div>`;
+  const dist = stats.vocab_distribution || { new: 0, learning: 0, mastered: 0, known: 0 };
+  const totalVocab = Math.max(1, dist.new + dist.learning + dist.mastered + dist.known);
+  const pct = (n) => ((n / totalVocab) * 100).toFixed(1);
+  const heatmap = stats.heatmap || [];
+
+  return `
+    <div class="study-dashboard">
+      <div class="dash-kpi-grid">
+        <div class="dash-kpi">
+          <div class="dash-kpi-val">🔥 ${stats.streak_days || 0} 天</div>
+          <div class="dash-kpi-sub">连续打卡（累计 ${stats.total_active_days || 0} 天）</div>
+        </div>
+        <div class="dash-kpi">
+          <div class="dash-kpi-val">⏱ ${stats.total_reading_minutes || 0} 分钟</div>
+          <div class="dash-kpi-sub">累计阅读（今日 ${stats.today_reading_minutes || 0} 分钟）</div>
+        </div>
+        <div class="dash-kpi">
+          <div class="dash-kpi-val">🧠 ${stats.total_reviews || 0} 次</div>
+          <div class="dash-kpi-sub">累计复习（今日 ${stats.today_reviews || 0} 次）</div>
+        </div>
+        <div class="dash-kpi">
+          <div class="dash-kpi-val">🔖 ${stats.bookmark_total || 0} 条</div>
+          <div class="dash-kpi-sub">书签与批注（例句 ${stats.sentence_total || 0} 条）</div>
+        </div>
+      </div>
+
+      <div class="dash-section">
+        <div class="dash-section-head">
+          <strong>词汇量掌握分布</strong>
+          <span style="font-size:12px;color:var(--text-muted);">
+            新词 ${dist.new} · 巩固中 ${dist.learning} · 已掌握 ${dist.mastered} · 标已知 ${dist.known}
+          </span>
+        </div>
+        <div class="vocab-dist-bar">
+          <span class="vd-seg vd-new" style="width:${pct(dist.new)}%;" title="新词：${dist.new}"></span>
+          <span class="vd-seg vd-learning" style="width:${pct(dist.learning)}%;" title="巩固中：${dist.learning}"></span>
+          <span class="vd-seg vd-mastered" style="width:${pct(dist.mastered)}%;" title="已掌握：${dist.mastered}"></span>
+          <span class="vd-seg vd-known" style="width:${pct(dist.known)}%;" title="已知词：${dist.known}"></span>
+        </div>
+      </div>
+
+      <div class="dash-section">
+        <div class="dash-section-head">
+          <strong>近 30 天学习打卡热力图</strong>
+          <span style="font-size:11.5px;color:var(--text-muted);">浅 → 深表示当日活跃度</span>
+        </div>
+        <div class="heatmap-grid">
+          ${heatmap
+            .map(
+              (cell) =>
+                `<span class="hm-cell hm-l${cell.level || 0}" title="${escapeHtml(cell.date)} · 阅读 ${cell.reading_minutes} 分钟 · 复习 ${cell.reviews} 次 · 新收 ${cell.vocab_added} 词"></span>`
+            )
+            .join("")}
+        </div>
+      </div>
+    </div>
+  `;
 }

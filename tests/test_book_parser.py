@@ -4,7 +4,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from backend.services.book_parser import parse_book_file, split_sentences
+from backend.services.book_parser import (
+    _merge_pdf_text_blocks,
+    _truncate_at_word_boundary,
+    parse_book_file,
+    split_sentences,
+)
 from backend.services.pdf_renderer import extract_pdf_page_layout, render_pdf_page_png
 from backend.services.seed_service import _build_sample_epub, _build_sample_markdown, _build_sample_pdf
 
@@ -70,3 +75,24 @@ def test_parse_epub_and_pdf(tmp_path: Path, monkeypatch):
     assert layout["total_pages"] == 2
     assert len(layout["words"]) > 30
     assert len(layout["blocks"]) >= 2
+
+
+def test_merge_pdf_text_blocks_and_word_boundary_truncate():
+    entries = [
+        {"x0": 72, "y0": 60, "x1": 300, "y1": 78, "line_h": 18, "text": "Geography"},
+        {"x0": 72, "y0": 100, "x1": 500, "y1": 114, "line_h": 14, "text": "Located in the east of the Asian continent, on the western"},
+        {"x0": 72, "y0": 118, "x1": 500, "y1": 132, "line_h": 14, "text": "shore of the Pacific Ocean, China has a vast land area."},
+        {"x0": 72, "y0": 165, "x1": 480, "y1": 179, "line_h": 14, "text": "1. How many neighbouring countries does China have?"},
+    ]
+    items = _merge_pdf_text_blocks(entries)
+    assert len(items) == 3
+    assert items[0] == ("heading", "Geography")
+    assert items[1][0] == "paragraph"
+    assert "western shore of the Pacific Ocean" in items[1][1]
+    assert items[2][1].startswith("1. How many")
+
+    # 按词边界截断不应把英文单词截成半截
+    truncated = _truncate_at_word_boundary("Chapter One Overview of Chinese Culture and Geography", 32)
+    assert not truncated.endswith("Chine…")
+    assert truncated.endswith("…")
+    assert len(truncated) <= 33

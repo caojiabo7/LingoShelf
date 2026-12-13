@@ -904,11 +904,11 @@ def reparse_book(book_id: int, user: dict = Depends(require_user)) -> dict:
         raise HTTPException(status_code=422, detail=f"重新解析失败：{exc}") from exc
 
     with get_db() as conn:
-        conn.execute("DELETE FROM chapters WHERE book_id = ?", (book_id,))
+        conn.execute("DELETE FROM book_chapters WHERE book_id = ?", (book_id,))
         for chap in parsed.chapters:
             conn.execute(
                 """
-                INSERT INTO chapters (book_id, chapter_index, title, content_json, page_number)
+                INSERT INTO book_chapters (book_id, chapter_index, title, content_json, page_number)
                 VALUES (?, ?, ?, ?, ?)
                 """,
                 (book_id, chap.chapter_index, chap.title, chap.to_content_json(), chap.page_number),
@@ -924,3 +924,88 @@ def reparse_book(book_id: int, user: dict = Depends(require_user)) -> dict:
         "total_chapters": len(parsed.chapters),
         "word_count": parsed.word_count,
     }
+
+
+class BookmarkCreatePayload(BaseModel):
+    chapter_index: int = Field(0, ge=0)
+    page_number: int = Field(0, ge=0)
+    kind: str = Field("bookmark", pattern="^(bookmark|highlight)$")
+    quote: str = Field("", max_length=1200)
+    note: str = Field("", max_length=1200)
+    color: str = Field("amber", pattern="^(amber|green|blue)$")
+    rect_json: str = Field("", max_length=2000)
+
+
+@router.get("/books/{book_id}/bookmarks")
+def list_book_bookmarks(
+    book_id: int,
+    user: Optional[dict] = Depends(get_current_user_optional),
+) -> dict:
+    """获取当前用户在指定书籍中的所有书签与高亮批注。"""
+    book = _get_book_or_404(book_id)
+    if not _can_read_book(book, user):
+        raise HTTPException(status_code=403, detail="无权访问此电子书")
+    if not user:
+        return {"items": []}
+
+    with get_db() as conn:
+        rows = conn.execute(
+            """
+            SELECT id, book_id, chapter_index, page_number, kind, quote, note, color, rect_json, created_at
+            FROM bookmarks
+            WHERE user_id = ? AND book_id = ?
+            ORDER BY chapter_index ASC, id DESC
+            """,
+            (user["id"], book_id),
+        ).fetchall()
+    return {"items": [dict(r) for r in rows]}
+
+
+@router.post("/books/{book_id}/bookmarks", status_code=status.HTTP_201_CREATED)
+def create_book_bookmark(
+    book_id: int,
+    payload: BookmarkCreatePayload,
+    user: dict = Depends(require_user),
+) -> dict:
+    """新增一条书签或 PDF/流式高亮批注。"""
+    book = _get_book_or_404(book_id)
+    if not _can_read_book(book, user):
+        raise HTTPException(status_code=403, detail="无权访问此电子书")
+
+    with get_db() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO bookmarks (user_id, book_id, chapter_index, page_number, kind, quote, note, color, rect_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                user["id"],
+                book_id,
+                payload.chapter_index,
+                payload.page_number,
+                payload.kind,
+                payload.quote.strip(),
+                payload.note.strip(),
+                payload.color,
+                payload.rect_json.strip(),
+            ),
+        )
+        row = conn.execute("SELECT * FROM bookmarks WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return {"item": dict(row)}
+
+
+@router.delete("/books/{book_id}/bookmarks/{bookmark_id}")
+def delete_book_bookmark(
+    book_id: int,
+    bookmark_id: int,
+    user: dict = Depends(require_user),
+) -> dict:
+    """删除当前用户的指定书签或高亮批注。"""
+    with get_db() as conn:
+        cur = conn.execute(
+            "DELETE FROM bookmarks WHERE id = ? AND book_id = ? AND user_id = ?",
+            (bookmark_id, book_id, user["id"]),
+        )
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="书签不存在")
+    return {"ok": True}

@@ -13,7 +13,7 @@
 import { cleanTranslationText } from "./zhSimplify.js";
 
 const DB_NAME = "lingoshelf_offline_v1";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 const LANGUAGES = [
   { code: "zh-CN", name: "简体中文" },
@@ -129,11 +129,13 @@ function openDB() {
         ["known_words", { keyPath: "lemma" }],
         ["progress", { keyPath: "book_id" }],
         ["trans_cache", { keyPath: "key" }],
+        ["bookmarks", { keyPath: "id", autoIncrement: true }],
+        ["study_logs", { keyPath: "study_date" }],
       ];
       for (const [name, opts] of stores) {
         if (!db.objectStoreNames.contains(name)) {
           const st = db.createObjectStore(name, opts);
-          if (name === "chapters") st.createIndex("by_book", "book_id", { unique: false });
+          if (name === "chapters" || name === "bookmarks") st.createIndex("by_book", "book_id", { unique: false });
         }
       }
     };
@@ -1069,18 +1071,44 @@ function reconstructPdfLinesAndWords(tcItems, viewport, pdfjs) {
     }
   });
 
-  // 合并邻近行为段落块
+  // 智能合并邻近行为连贯自然段（修复硬换行碎段，同时识别列表与首行缩进分段）
+  const listStartRe = /^(?:[①②③④⑤⑥⑦⑧⑨⑩•●▪■◆◇]|(?:\(?\d{1,2}[.)、]\s+)|(?:Chapter|Unit|Section|Part|Lesson)\b)/i;
+  const sentEndRe = /(?:[.!?:;。！？：；]["'”’)\]]*)$/;
   let curBlock = null;
   for (const ln of lines) {
-    if (!curBlock || Math.abs(ln.y0 - curBlock.y1) > Math.max(ln.h, 0.015) * 1.6) {
-      curBlock = { block_no: blocks.length, x0: ln.x0, y0: ln.y0, x1: ln.x1, y1: ln.y1, text: ln.text };
+    if (!curBlock) {
+      curBlock = { block_no: blocks.length, x0: ln.x0, y0: ln.y0, x1: ln.x1, y1: ln.y1, h: ln.h, text: ln.text, baseX0: ln.x0 };
+      blocks.push(curBlock);
+      continue;
+    }
+    const lineH = Math.max(curBlock.h || 0, ln.h || 0, 0.014);
+    const gapY = ln.y0 - curBlock.y1;
+    const sameColumn = gapY >= -lineH * 0.8 && gapY <= lineH * 2.0;
+    const startsList = listStartRe.test(ln.text);
+    const startsLower = /^[a-z,;)\]]/.test(ln.text);
+    const prevEndsHyphen = curBlock.text.endsWith("-");
+    const prevSentDone = sentEndRe.test(curBlock.text.trim());
+    const indentedNewPara = ln.x0 - curBlock.baseX0 > lineH * 1.15;
+    const tightGap = gapY <= lineH * 0.78;
+
+    const shouldMerge =
+      sameColumn &&
+      !startsList &&
+      (prevEndsHyphen ||
+        startsLower ||
+        (!prevSentDone && curBlock.text.length >= 24) ||
+        (tightGap && !indentedNewPara && curBlock.text.length >= 44));
+
+    if (!shouldMerge) {
+      curBlock = { block_no: blocks.length, x0: ln.x0, y0: ln.y0, x1: ln.x1, y1: ln.y1, h: ln.h, text: ln.text, baseX0: ln.x0 };
       blocks.push(curBlock);
     } else {
       curBlock.x0 = Math.min(curBlock.x0, ln.x0);
       curBlock.y0 = Math.min(curBlock.y0, ln.y0);
       curBlock.x1 = Math.max(curBlock.x1, ln.x1);
       curBlock.y1 = Math.max(curBlock.y1, ln.y1);
-      curBlock.text = (curBlock.text.endsWith("-")
+      curBlock.h = (lineH + ln.h) / 2;
+      curBlock.text = (prevEndsHyphen && /^[A-Za-z]/.test(ln.text)
         ? curBlock.text.slice(0, -1) + ln.text
         : curBlock.text + " " + ln.text
       ).replace(/\s+/g, " ");
@@ -1154,6 +1182,28 @@ function sm2Next(card, rating) {
 }
 
 // ================= 跨平台网络请求（CapacitorHttp 免 CORS） =================
+
+async function nativeHttpRequest(url, { method = "GET", headers = {}, body = null } = {}) {
+  const capHttp = window.Capacitor?.Plugins?.CapacitorHttp;
+  if (capHttp && typeof capHttp.request === "function") {
+    const res = await capHttp.request({
+      url,
+      method,
+      headers,
+      data: body ?? undefined,
+      connectTimeout: 20000,
+      readTimeout: 30000,
+    });
+    return { status: res.status, data: res.data };
+  }
+  const opts = { method, headers: { ...headers } };
+  if (body !== null && body !== undefined) {
+    opts.body = typeof body === "string" ? body : JSON.stringify(body);
+  }
+  const resp = await fetch(url, opts);
+  const text = await resp.text().catch(() => "");
+  return { status: resp.status, data: text };
+}
 
 async function nativeHttpJson(url, { method = "GET", headers = {}, body = null } = {}) {
   const capHttp = window.Capacitor?.Plugins?.CapacitorHttp;
@@ -2173,6 +2223,7 @@ export const offlineApi = {
       created_at: nowIso(),
     };
     rec.id = await idbAdd("vocab", rec);
+    await this._recordStudyActivity({ vocab_added: 1 });
     return { item: rec };
   },
 
@@ -2337,7 +2388,391 @@ export const offlineApi = {
     const updated = sm2Next(rec, Number(payload.rating));
     Object.assign(rec, updated);
     await idbPut(storeName, rec);
+    await this._recordStudyActivity({ review_count: 1 });
     return { ok: true, ...updated };
+  },
+
+  async _recordStudyActivity({ reading_seconds = 0, review_count = 0, vocab_added = 0 } = {}) {
+    const today = new Date().toISOString().slice(0, 10);
+    const cur = (await idbGet("study_logs", today)) || {
+      study_date: today,
+      reading_seconds: 0,
+      review_count: 0,
+      vocab_added: 0,
+      updated_at: nowIso(),
+    };
+    cur.reading_seconds = (cur.reading_seconds || 0) + Math.max(0, Number(reading_seconds) || 0);
+    cur.review_count = (cur.review_count || 0) + Math.max(0, Number(review_count) || 0);
+    cur.vocab_added = (cur.vocab_added || 0) + Math.max(0, Number(vocab_added) || 0);
+    cur.updated_at = nowIso();
+    await idbPut("study_logs", cur);
+  },
+
+  async pingReadingTime(seconds = 30) {
+    await ensureInitialized();
+    const safeSec = Math.max(5, Math.min(120, Math.round(Number(seconds) || 30)));
+    await this._recordStudyActivity({ reading_seconds: safeSec });
+    return { ok: true };
+  },
+
+  async getStudyStats() {
+    await ensureInitialized();
+    const [vocab, sents, known, bms, logs] = await Promise.all([
+      idbGetAll("vocab"),
+      idbGetAll("sentences"),
+      idbGetAll("known_words"),
+      idbGetAll("bookmarks"),
+      idbGetAll("study_logs"),
+    ]);
+    const today = new Date();
+    const fmtDate = (d) => d.toISOString().slice(0, 10);
+    const todayStr = fmtDate(today);
+    const logMap = new Map(logs.map((r) => [r.study_date, r]));
+    const activeDates = new Set(
+      logs
+        .filter((r) => (r.reading_seconds || 0) > 0 || (r.review_count || 0) > 0 || (r.vocab_added || 0) > 0)
+        .map((r) => r.study_date)
+    );
+    let streak = 0;
+    const cursor = new Date(today);
+    if (!activeDates.has(todayStr)) cursor.setDate(cursor.getDate() - 1);
+    while (activeDates.has(fmtDate(cursor))) {
+      streak += 1;
+      cursor.setDate(cursor.getDate() - 1);
+    }
+    const heatmap = [];
+    for (let offset = 29; offset >= 0; offset--) {
+      const d = new Date(today);
+      d.setDate(today.getDate() - offset);
+      const dStr = fmtDate(d);
+      const row = logMap.get(dStr);
+      const rMin = row ? Math.round(((row.reading_seconds || 0) / 60) * 10) / 10 : 0;
+      const rev = row ? row.review_count || 0 : 0;
+      const vAdd = row ? row.vocab_added || 0 : 0;
+      const score = Math.floor(rMin) + rev * 2 + vAdd * 2;
+      const level = score === 0 ? 0 : score < 6 ? 1 : score < 16 ? 2 : score < 30 ? 3 : 4;
+      heatmap.push({ date: dStr, reading_minutes: rMin, reviews: rev, vocab_added: vAdd, level });
+    }
+    const totalReadSec = logs.reduce((acc, r) => acc + (r.reading_seconds || 0), 0);
+    const totalReviews = logs.reduce((acc, r) => acc + (r.review_count || 0), 0);
+    const todayRow = logMap.get(todayStr) || { reading_seconds: 0, review_count: 0, vocab_added: 0 };
+    return {
+      streak_days: streak,
+      total_active_days: activeDates.size,
+      total_reading_minutes: Math.round((totalReadSec / 60) * 10) / 10,
+      today_reading_minutes: Math.round(((todayRow.reading_seconds || 0) / 60) * 10) / 10,
+      today_reviews: todayRow.review_count || 0,
+      today_vocab_added: todayRow.vocab_added || 0,
+      total_reviews: totalReviews,
+      vocab_distribution: {
+        new: vocab.filter((v) => (v.repetitions || 0) <= 1).length,
+        learning: vocab.filter((v) => (v.repetitions || 0) === 2).length,
+        mastered: vocab.filter((v) => (v.repetitions || 0) >= 3).length,
+        known: known.length,
+      },
+      sentence_total: sents.length,
+      bookmark_total: bms.length,
+      heatmap,
+    };
+  },
+
+  // ================= 书签与页边高亮批注 =================
+
+  async listBookmarks(bookId) {
+    await ensureInitialized();
+    const all = await idbGetAll("bookmarks");
+    const items = all
+      .filter((b) => Number(b.book_id) === Number(bookId))
+      .sort((a, b) => a.chapter_index - b.chapter_index || (b.id || 0) - (a.id || 0));
+    return { items };
+  },
+
+  async createBookmark(bookId, payload) {
+    await ensureInitialized();
+    const rec = {
+      book_id: Number(bookId),
+      chapter_index: Number(payload.chapter_index || 0),
+      page_number: Number(payload.page_number || 0),
+      kind: payload.kind === "highlight" ? "highlight" : "bookmark",
+      quote: String(payload.quote || "").trim(),
+      note: String(payload.note || "").trim(),
+      color: ["amber", "green", "blue"].includes(payload.color) ? payload.color : "amber",
+      rect_json: String(payload.rect_json || ""),
+      created_at: nowIso(),
+    };
+    rec.id = await idbAdd("bookmarks", rec);
+    return { item: rec };
+  },
+
+  async deleteBookmark(bookId, bookmarkId) {
+    await ensureInitialized();
+    await idbDelete("bookmarks", Number(bookmarkId));
+    return { ok: true };
+  },
+
+  // ================= 跨端同步（标准 WebDAV + 同 Wi-Fi 局域网配对） =================
+
+  async _exportSyncSnapshot() {
+    await ensureInitialized();
+    const [books, vocab, sentences, progress, bookmarks, knownWords, glossary, studyLogs] = await Promise.all([
+      idbGetAll("books"),
+      idbGetAll("vocab"),
+      idbGetAll("sentences"),
+      idbGetAll("progress"),
+      idbGetAll("bookmarks"),
+      idbGetAll("known_words"),
+      idbGetAll("glossary"),
+      idbGetAll("study_logs"),
+    ]);
+    const titleById = new Map(books.map((b) => [Number(b.id), b.title]));
+    return {
+      schema: "lingoshelf_sync_v1",
+      exported_at: nowIso(),
+      vocab: vocab.map((v) => ({ ...v, book_title: v.book_title || titleById.get(Number(v.book_id)) || "" })),
+      sentences: sentences.map((s) => ({ ...s, book_title: s.book_title || titleById.get(Number(s.book_id)) || "" })),
+      progress: progress
+        .map((p) => ({
+          book_title: titleById.get(Number(p.book_id)) || "",
+          chapter_index: Number(p.chapter_index || 0),
+          scroll_ratio: Number(p.scroll_ratio || 0),
+          updated_at: p.updated_at || nowIso(),
+        }))
+        .filter((p) => p.book_title),
+      bookmarks: bookmarks
+        .map((b) => ({
+          book_title: titleById.get(Number(b.book_id)) || "",
+          chapter_index: Number(b.chapter_index || 0),
+          page_number: Number(b.page_number || 0),
+          kind: b.kind || "bookmark",
+          quote: b.quote || "",
+          note: b.note || "",
+          color: b.color || "amber",
+          rect_json: b.rect_json || "",
+          created_at: b.created_at || nowIso(),
+        }))
+        .filter((b) => b.book_title),
+      known_words: knownWords.map((k) => ({ lemma: k.lemma, word: k.word || k.lemma })),
+      glossary: glossary.map((g) => ({ term: g.term, term_lower: g.term.toLowerCase(), translation: g.translation, domain: g.domain || "专业", note: g.note || "" })),
+      study_logs: studyLogs,
+    };
+  },
+
+  async _mergeSyncSnapshot(incoming) {
+    await ensureInitialized();
+    const normTitle = (s) => String(s || "").trim().toLowerCase().replace(/\s+/g, " ");
+    const [books, curVocab, curSents, curProg, curBms, curKnown, curGloss, curLogs] = await Promise.all([
+      idbGetAll("books"),
+      idbGetAll("vocab"),
+      idbGetAll("sentences"),
+      idbGetAll("progress"),
+      idbGetAll("bookmarks"),
+      idbGetAll("known_words"),
+      idbGetAll("glossary"),
+      idbGetAll("study_logs"),
+    ]);
+    const idByTitle = new Map(books.map((b) => [normTitle(b.title), Number(b.id)]));
+    const stats = { vocab_merged: 0, sentences_merged: 0, progress_merged: 0, bookmarks_merged: 0, logs_merged: 0 };
+
+    const vocabMap = new Map(curVocab.map((v) => [`${(v.lemma || v.word || "").toLowerCase()}|${v.target_lang || "zh-CN"}`, v]));
+    for (const v of incoming?.vocab || []) {
+      const lemma = String(v.lemma || v.word || "").trim().toLowerCase();
+      const tlang = v.target_lang || "zh-CN";
+      if (!lemma) continue;
+      const key = `${lemma}|${tlang}`;
+      const ex = vocabMap.get(key);
+      const mappedBid = idByTitle.get(normTitle(v.book_title)) || null;
+      if (!ex) {
+        const rec = { ...v, lemma, target_lang: tlang, book_id: mappedBid };
+        delete rec.id;
+        rec.id = await idbAdd("vocab", rec);
+        vocabMap.set(key, rec);
+        stats.vocab_merged += 1;
+      } else if ((v.repetitions || 0) > (ex.repetitions || 0)) {
+        Object.assign(ex, {
+          repetitions: v.repetitions,
+          interval_days: v.interval_days || ex.interval_days,
+          ease_factor: v.ease_factor || ex.ease_factor,
+          next_review_at: v.next_review_at || ex.next_review_at,
+          note: ex.note || v.note || "",
+          tags: ex.tags || v.tags || "",
+        });
+        await idbPut("vocab", ex);
+        stats.vocab_merged += 1;
+      }
+    }
+
+    const sentSet = new Set(curSents.map((s) => `${(s.original_text || "").trim()}|${s.target_lang || "zh-CN"}`));
+    for (const s of incoming?.sentences || []) {
+      const orig = String(s.original_text || "").trim();
+      const tlang = s.target_lang || "zh-CN";
+      const key = `${orig}|${tlang}`;
+      if (!orig || sentSet.has(key)) continue;
+      const rec = { ...s, original_text: orig, target_lang: tlang, book_id: idByTitle.get(normTitle(s.book_title)) || null };
+      delete rec.id;
+      await idbAdd("sentences", rec);
+      sentSet.add(key);
+      stats.sentences_merged += 1;
+    }
+
+    const progMap = new Map(curProg.map((p) => [Number(p.book_id), p]));
+    for (const p of incoming?.progress || []) {
+      const bid = idByTitle.get(normTitle(p.book_title));
+      if (!bid) continue;
+      const ex = progMap.get(bid);
+      if (!ex || (p.updated_at || "") > (ex.updated_at || "") || (p.chapter_index || 0) > (ex.chapter_index || 0)) {
+        await idbPut("progress", {
+          book_id: bid,
+          chapter_index: Number(p.chapter_index || 0),
+          scroll_ratio: Number(p.scroll_ratio || 0),
+          updated_at: p.updated_at || nowIso(),
+        });
+        stats.progress_merged += 1;
+      }
+    }
+
+    const bmSet = new Set(curBms.map((b) => `${b.book_id}|${b.chapter_index}|${b.kind}|${b.quote}|${b.note}`));
+    for (const b of incoming?.bookmarks || []) {
+      const bid = idByTitle.get(normTitle(b.book_title));
+      if (!bid) continue;
+      const key = `${bid}|${b.chapter_index || 0}|${b.kind || "bookmark"}|${b.quote || ""}|${b.note || ""}`;
+      if (bmSet.has(key)) continue;
+      await idbAdd("bookmarks", {
+        book_id: bid,
+        chapter_index: Number(b.chapter_index || 0),
+        page_number: Number(b.page_number || 0),
+        kind: b.kind || "bookmark",
+        quote: b.quote || "",
+        note: b.note || "",
+        color: b.color || "amber",
+        rect_json: b.rect_json || "",
+        created_at: b.created_at || nowIso(),
+      });
+      bmSet.add(key);
+      stats.bookmarks_merged += 1;
+    }
+
+    const knownSet = new Set(curKnown.map((k) => k.lemma));
+    for (const k of incoming?.known_words || []) {
+      const lemma = String(k.lemma || "").trim().toLowerCase();
+      if (lemma && !knownSet.has(lemma)) {
+        await idbPut("known_words", { lemma, word: k.word || lemma, updated_at: nowIso() });
+        knownSet.add(lemma);
+      }
+    }
+
+    const glossSet = new Set(curGloss.map((g) => (g.term || "").toLowerCase()));
+    for (const g of incoming?.glossary || []) {
+      const tl = String(g.term || "").trim().toLowerCase();
+      if (tl && !glossSet.has(tl)) {
+        await idbAdd("glossary", { term: g.term, translation: g.translation || "", domain: g.domain || "专业", note: g.note || "" });
+        glossSet.add(tl);
+      }
+    }
+
+    const logMap = new Map(curLogs.map((l) => [l.study_date, l]));
+    for (const l of incoming?.study_logs || []) {
+      if (!l.study_date) continue;
+      const ex = logMap.get(l.study_date);
+      await idbPut("study_logs", {
+        study_date: l.study_date,
+        reading_seconds: Math.max(ex?.reading_seconds || 0, Number(l.reading_seconds || 0)),
+        review_count: Math.max(ex?.review_count || 0, Number(l.review_count || 0)),
+        vocab_added: Math.max(ex?.vocab_added || 0, Number(l.vocab_added || 0)),
+        updated_at: nowIso(),
+      });
+      stats.logs_merged += 1;
+    }
+    return stats;
+  },
+
+  async getWebDavConfig() {
+    await ensureInitialized();
+    const cfg = (await kvGet("webdav_config", {})) || {};
+    const pwd = cfg.password || "";
+    return {
+      url: cfg.url || "",
+      username: cfg.username || "",
+      remote_path: cfg.remote_path || "lingoshelf_sync_v1.json",
+      has_password: Boolean(pwd),
+      password_masked: pwd ? (pwd.length > 6 ? `${pwd.slice(0, 2)}****${pwd.slice(-2)}` : "****") : "",
+    };
+  },
+
+  async saveWebDavConfig(payload) {
+    await ensureInitialized();
+    const old = (await kvGet("webdav_config", {})) || {};
+    const next = {
+      url: String(payload.url || "").trim(),
+      username: String(payload.username || "").trim(),
+      password: payload.clear_password ? "" : String(payload.password || "").trim() || old.password || "",
+      remote_path: String(payload.remote_path || "lingoshelf_sync_v1.json").trim() || "lingoshelf_sync_v1.json",
+    };
+    await kvSet("webdav_config", next);
+    return this.getWebDavConfig();
+  },
+
+  async syncWebDav() {
+    await ensureInitialized();
+    const cfg = (await kvGet("webdav_config", {})) || {};
+    if (!cfg.url || !cfg.username || !cfg.password) {
+      throw new Error("请先填写并保存 WebDAV 地址、账号与应用密码");
+    }
+    const base = cfg.url.replace(/\/+$/, "");
+    const targetUrl = base.toLowerCase().endsWith(".json") ? base : `${base}/${(cfg.remote_path || "lingoshelf_sync_v1.json").replace(/^\/+/, "")}`;
+    const authHeader = "Basic " + btoa(unescape(encodeURIComponent(`${cfg.username}:${cfg.password}`)));
+
+    const getRes = await nativeHttpRequest(targetUrl, { method: "GET", headers: { Authorization: authHeader } });
+    let merged = { vocab_merged: 0, sentences_merged: 0, progress_merged: 0, bookmarks_merged: 0, logs_merged: 0 };
+    if (getRes.status === 401 || getRes.status === 403) throw new Error("WebDAV 认证失败，请检查账号或应用专用密码");
+    if (getRes.status === 200 && getRes.data) {
+      const parsed = typeof getRes.data === "string" ? JSON.parse(getRes.data) : getRes.data;
+      merged = await this._mergeSyncSnapshot(parsed);
+    } else if (getRes.status !== 404 && getRes.status !== 204) {
+      throw new Error(`读取 WebDAV 失败 (HTTP ${getRes.status})`);
+    }
+
+    const latest = await this._exportSyncSnapshot();
+    const putRes = await nativeHttpRequest(targetUrl, {
+      method: "PUT",
+      headers: { Authorization: authHeader, "Content-Type": "application/json; charset=utf-8" },
+      body: JSON.stringify(latest, null, 2),
+    });
+    if (putRes.status < 200 || putRes.status >= 300) {
+      throw new Error(`上传至 WebDAV 失败 (HTTP ${putRes.status})`);
+    }
+    return {
+      ok: true,
+      merged,
+      synced_counts: {
+        vocab: latest.vocab.length,
+        sentences: latest.sentences.length,
+        progress: latest.progress.length,
+        bookmarks: latest.bookmarks.length,
+        study_logs: latest.study_logs.length,
+      },
+    };
+  },
+
+  async createLanPairCode() {
+    throw new Error("手机离线模式请在电脑端生成 6 位配对码后，在下方输入电脑地址与配对码完成同步");
+  },
+
+  async syncWithLanPeer(lanUrl, code) {
+    await ensureInitialized();
+    const base = String(lanUrl || "").trim().replace(/\/+$/, "");
+    if (!base) throw new Error("请填写电脑局域网地址，例如 http://192.168.1.8:8000");
+    const snap = await this._exportSyncSnapshot();
+    const res = await nativeHttpRequest(`${base}/api/sync/lan/exchange`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: String(code || "").trim(), snapshot: snap }),
+    });
+    const data = typeof res.data === "string" ? JSON.parse(res.data || "{}") : res.data || {};
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(data.detail || `局域网同步失败 (HTTP ${res.status})`);
+    }
+    const merged = await this._mergeSyncSnapshot(data.snapshot || {});
+    return { ok: true, merged, server_merged: data.merged || {} };
   },
 
   // ================= 专业术语 / 已知词 / 跨书语境 =================

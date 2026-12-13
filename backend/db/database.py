@@ -41,7 +41,9 @@ def init_db() -> None:
     schema_sql = SCHEMA_PATH.read_text(encoding="utf-8")
     with get_db() as conn:
         conn.executescript(schema_sql)
-        # 兼容旧版数据库平滑升级：补齐 users.token_version 列
+        # 兼容旧版数据库平滑升级：补齐 users.token_version 与 webdav_config_encrypted 列
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
         if "token_version" not in cols:
             conn.execute("ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1")
+        if "webdav_config_encrypted" not in cols:
+            conn.execute("ALTER TABLE users ADD COLUMN webdav_config_encrypted TEXT NOT NULL DEFAULT ''")

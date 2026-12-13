@@ -100,6 +100,9 @@ const serverApi = {
   updateBook: (bookId, payload) => apiRequest(`/api/books/${bookId}`, { method: "PUT", body: payload }),
   deleteBook: (bookId) => apiRequest(`/api/books/${bookId}`, { method: "DELETE" }),
   reparseBook: (bookId) => apiRequest(`/api/books/${bookId}/reparse`, { method: "POST" }),
+  listBookmarks: (bookId) => apiRequest(`/api/books/${bookId}/bookmarks`),
+  createBookmark: (bookId, payload) => apiRequest(`/api/books/${bookId}/bookmarks`, { method: "POST", body: payload }),
+  deleteBookmark: (bookId, bookmarkId) => apiRequest(`/api/books/${bookId}/bookmarks/${bookmarkId}`, { method: "DELETE" }),
 
   lookupWord: (payload) => apiRequest("/api/translate/word", { method: "POST", body: payload }),
   translateSentence: (payload) => apiRequest("/api/translate/sentence", { method: "POST", body: payload }),
@@ -144,6 +147,26 @@ const serverApi = {
     return apiRequest(`/api/review/queue?${qs.toString()}`);
   },
   submitReview: (payload) => apiRequest("/api/review/submit", { method: "POST", body: payload }),
+  pingReadingTime: (seconds = 30) => apiRequest("/api/review/ping", { method: "POST", body: { seconds } }),
+  getStudyStats: () => apiRequest("/api/review/stats"),
+
+  getWebDavConfig: () => apiRequest("/api/sync/webdav/config"),
+  saveWebDavConfig: (payload) => apiRequest("/api/sync/webdav/config", { method: "PUT", body: payload }),
+  syncWebDav: () => apiRequest("/api/sync/webdav/sync", { method: "POST" }),
+  createLanPairCode: () => apiRequest("/api/sync/lan/pair", { method: "POST" }),
+  syncWithLanPeer: async (lanUrl, code) => {
+    const base = String(lanUrl || "").trim().replace(/\/+$/, "");
+    if (!base) throw new Error("请填写电脑局域网地址");
+    const snap = await apiRequest("/api/sync/snapshot/export");
+    const resp = await fetch(`${base}/api/sync/lan/exchange`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: String(code || "").trim(), snapshot: snap }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.detail || `同步失败 (${resp.status})`);
+    return apiRequest("/api/sync/snapshot/merge", { method: "POST", body: data.snapshot || {} });
+  },
 
   listGlossary: (params = {}) => {
     const qs = new URLSearchParams();
